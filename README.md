@@ -117,7 +117,7 @@ adding a spool. Without the service the setting is hidden and does nothing.
 
 1. OrcaSlicer → main menu → **Plugins** → the arrow on **Browse plugins** → **Install local plugin** → pick `threedfp_profiles.py`.
 2. Approve the permission prompt: HTTPS to `3dfilamentprofiles.com`, worker threads, and read access to Orca's temp slice folder.
-3. Select the plugin and press **Run** to open the panel. After that it opens by itself when a project opens; you can turn that off in Settings.
+3. Select the plugin and press **Run** to open the panel. After that it opens by itself when OrcaSlicer starts, also with an empty project; you can turn that off in Settings.
 4. **Settings** → paste your API key (`3dfp_…`, from the *API access* page in the 3DFP user menu; the API is a paid subscription add-on, or included in some Patreon tiers).
 
 To update the plugin, copy the new file over the installed copy at

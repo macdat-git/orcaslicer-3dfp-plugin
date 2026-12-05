@@ -326,6 +326,20 @@ mo._write_json("ams_sync.json", {"service": "3DFP AMS Sync", "mode": "live"})
 check("AMS sync setting shown when the service left its marker", cap.ams_sync(), True)
 cap.set_setting("auto_deduct", False)  # the offer-to-deduct path below
 
+# the panel opens on the first UI-thread event, also when OrcaSlicer starts with an empty project (no ProjectOpened)
+opened = []
+orca.host.ui = types.SimpleNamespace(create_dock_panel=lambda **kw: opened.append(kw) or types.SimpleNamespace(
+    is_open=lambda: True, show=lambda: opened.append("show"), post=lambda o: None))
+cap2 = mo.ThreeDFPPanel()
+cap2.on_lifecycle_event(types.SimpleNamespace(name="PrintStateChanged"), None)
+cap2.on_lifecycle_event(types.SimpleNamespace(name="ObjectAdded"), None)
+check("panel opens on the first event", [o["title"] for o in opened if isinstance(o, dict)], ["3DFP"])
+check("panel opened once", len(opened), 1)
+cap3 = mo.ThreeDFPPanel()
+orca.host.ui = types.SimpleNamespace(create_dock_panel=lambda **kw: (_ for _ in ()).throw(RuntimeError("UI not ready")))
+cap3.on_lifecycle_event(types.SimpleNamespace(name="PrintStateChanged"), None)
+check("UI not ready: tries again on the next event", cap3.auto_opened, False)
+
 # the print-start path with a stub UI and API: auto-links, then offers to deduct
 notes = []
 orca.host.ui = types.SimpleNamespace(NotificationLevel=types.SimpleNamespace(RegularNotificationLevel=0, WarningNotificationLevel=1),

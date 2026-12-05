@@ -6,7 +6,7 @@
 # name = "3D Filament Profiles"
 # description = "Connects OrcaSlicer to 3dfilamentprofiles.com: search the filament catalog or your own spools, pull a ready-made OrcaSlicer filament preset (your calibrated values for your spools), apply it to a filament slot and save it as a user preset, or load every slot from the spools in your printer's AMS. Checks each slice for spools that are short of filament or don't match the slot, deducts what a print used from your 3DFP spools, and keeps a history with undo. Also: low stock filter, totals per material, mark a spool empty. Needs a 3DFP API key: API access is a paid, subscription-based add-on to a 3dfilamentprofiles.com account (also included in some Patreon tiers)."
 # author = "Andy Mackey"
-# version = "1.2.2"
+# version = "1.2.3"
 # ///
 """OrcaSlicer 2.5 plugin for the 3D Filament Profiles API (https://3dfilamentprofiles.com/docs/api).
 
@@ -36,7 +36,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-PLUGIN_VERSION = "1.2.2"
+PLUGIN_VERSION = "1.2.3"
 SITE = "https://3dfilamentprofiles.com"
 API_BASE = SITE + "/api/v1"
 USER_AGENT = "OrcaSlicer-3DFP-Plugin/" + PLUGIN_VERSION
@@ -897,7 +897,7 @@ a{color:var(--accent);cursor:pointer;text-decoration:none}
   <label class="check"><input type="checkbox" id="s_check"><span><b>Check each slice against your spools</b><br><span class="meta" style="white-space:normal">Warns before you print if a slot's spool is short of filament, its type or colour doesn't match the slot, or a slot you linked by hand has a spool 3DFP has somewhere else.</span></span></label>
   <div class="field"><div class="t">Spare filament (g)</div><div class="d">Warn when a spool would have less than this left after the print.</div><input type="number" id="s_margin" min="0" max="1000" step="1"></div>
   <div class="field"><div class="t">Low stock below (g)</div><div class="d">For the low stock filter and totals in Spools.</div><input type="number" id="s_lowstock" min="0" max="10000" step="10"></div>
-  <label class="check"><input type="checkbox" id="s_open"><span><b>Open this panel</b> when OrcaSlicer opens a project</span></label>
+  <label class="check"><input type="checkbox" id="s_open"><span><b>Open this panel</b> when OrcaSlicer starts</span></label>
   <div class="field"><div class="t">API requests</div><div class="d" id="quotainfo">Not known yet: shown after the first request.</div></div>
 </section>
 <div id="out"></div>
@@ -1175,18 +1175,19 @@ if orca is not None:
             if name not in self.seen_events:
                 self.seen_events.add(name)
                 self.log("event seen: " + name)
-            if name == "GCodeExportFinished":
-                self._on_gcode(ctx)
-            elif name == "PrintJobStarted":
-                self._on_print_started()
-            elif name in ("ProjectOpened", "NewProject") and not self.auto_opened \
-                    and threading.current_thread() is threading.main_thread():
+            # open the panel on the first event the UI thread delivers, not only on ProjectOpened: OrcaSlicer started with
+            # an empty project sends no project event, so the panel stayed closed until a project was opened
+            if not self.auto_opened and threading.current_thread() is threading.main_thread():
                 try:
                     if self.settings().get("auto_open", True):
                         self.open_panel()
                     self.auto_opened = True
                 except Exception:
                     pass  # UI not ready yet; try on the next event
+            if name == "GCodeExportFinished":
+                self._on_gcode(ctx)
+            elif name == "PrintJobStarted":
+                self._on_print_started()
             elif name in ("PresetSelected", "PresetChanged", "FilamentChanged", "ProjectOpened"):
                 self.post({"type": "refresh"})
 

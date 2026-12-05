@@ -3,6 +3,12 @@
 The 3DFP API that this plugin uses is a paid, subscription-based add-on to a 3dfilamentprofiles.com account
 (also included in some Patreon tiers). Without an API key the plugin can't do anything.
 
+## 1.2.3 (2026-12-04)
+
+**The panel opens when OrcaSlicer starts.** It used to open only when a project was opened, so it stayed closed when
+OrcaSlicer started with an empty project. Now it opens as soon as OrcaSlicer is ready. **Open this panel** in Settings
+still turns that off.
+
 ## 1.2.2 (2026-11-27)
 
 **Old slot links no longer deduct from the wrong spool.** With auto-link on, a slot linked by hand to a spool that 3DFP
