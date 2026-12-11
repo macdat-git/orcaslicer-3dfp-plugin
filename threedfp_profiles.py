@@ -6,7 +6,7 @@
 # name = "3D Filament Profiles"
 # description = "Connects OrcaSlicer to 3dfilamentprofiles.com: search the filament catalog or your own spools, pull a ready-made OrcaSlicer filament preset (your calibrated values for your spools), apply it to a filament slot and save it as a user preset, or load every slot from the spools in your printer's AMS. Checks each slice for spools that are short of filament or don't match the slot, deducts what a print used from your 3DFP spools, and keeps a history with undo. Also: low stock filter, totals per material, mark a spool empty. Needs a 3DFP API key: API access is a paid, subscription-based add-on to a 3dfilamentprofiles.com account (also included in some Patreon tiers)."
 # author = "Andy Mackey"
-# version = "1.2.3"
+# version = "1.2.4"
 # ///
 """OrcaSlicer 2.5 plugin for the 3D Filament Profiles API (https://3dfilamentprofiles.com/docs/api).
 
@@ -20,7 +20,7 @@ What it does, from a panel docked beside the 3D view:
   * Slots     link each filament slot to a 3DFP spool; after a print starts (or on demand) the grams
     the slice used are deducted from those spools in one API request. Each slice is checked first: a
     spool short of filament, a type or colour that doesn't match the slot, a manual link to a spool
-    3DFP has elsewhere. "Load my AMS" sets every slot from the spools 3DFP has in this printer's AMS.
+    3DFP has elsewhere. "Fill slots from 3DFP" sets every slot from the spools 3DFP has in this printer's AMS.
   * History   every deduction and spool marked empty, each with Undo (puts the grams back).
 
 The API client and helpers at the top have no dependency on the `orca` module, so they can be tested
@@ -36,7 +36,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-PLUGIN_VERSION = "1.2.3"
+PLUGIN_VERSION = "1.2.4"
 SITE = "https://3dfilamentprofiles.com"
 API_BASE = SITE + "/api/v1"
 USER_AGENT = "OrcaSlicer-3DFP-Plugin/" + PLUGIN_VERSION
@@ -461,6 +461,21 @@ def type_score(slot_type, spool):
     return 1 if st.split("-")[0] == mat.split("-")[0] else 0
 
 
+def slot_is_support(slot):
+    """Support filament ('Bambu Support For PLA/PETG') has filament type PLA, like the PLA it supports, so the type alone
+    can't tell it apart. Uses OrcaSlicer's filament_is_support when known, else the preset name and type."""
+    if slot.get("support") is not None:
+        return bool(slot.get("support"))
+    t = _ftype(slot.get("type"))
+    return "SUPPORT" in str(slot.get("preset") or "").upper() or t.startswith("SUP") or t.endswith("-S")
+
+
+def spool_is_support(spool):
+    """A 3DFP spool of support filament: material type 'Support' (Bambu Lab PLA Support), or 'Support' in its name."""
+    text = " ".join(str(spool.get(k) or "") for k in ("material_type", "color")).upper()
+    return "SUPPORT" in text or _ftype(spool.get("material")).endswith("-S")
+
+
 def _rgb(h):
     h = first_hex(h)
     return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5)) if h else None
@@ -505,8 +520,9 @@ def link_slots(slots, grams, spools, printer_name, code="", manual=None):
             unmatched.append({"slot": k, "why": "3DFP has no spools in a printer named like “%s”" % (printer_name or code)})
             continue
         cands = []
+        support = slot_is_support(sl)
         for label, key, sp in here:
-            if (sp.get("remaining_grams") or 0) <= 0:
+            if (sp.get("remaining_grams") or 0) <= 0 or spool_is_support(sp) != support:
                 continue
             ts = type_score(sl.get("type"), sp)
             if ts:
@@ -517,7 +533,8 @@ def link_slots(slots, grams, spools, printer_name, code="", manual=None):
                 links[k] = {"code": away[k], "source": "manual", "where": "", "alts": []}
                 taken.add(away[k])
             else:
-                unmatched.append({"slot": k, "why": "no %s spool in %s's AMS on 3DFP" % (sl.get("type") or "matching", printer)})
+                unmatched.append({"slot": k, "why": "no %s%s spool in %s's AMS on 3DFP" % (
+                    sl.get("type") or "matching", " support" if support else "", printer)})
             continue
         cands.sort(key=lambda c: c[:4])
         best = cands[0]
@@ -598,9 +615,12 @@ def slice_checks(grams, slots, links, spools, printer_name, code="", margin=10):
             low_done.add(c)
             out.append({"slot": k, "kind": "low", "text": "%s needs %.0f g, spool %s has %s g" % (
                 name, need.get(c, 0), c, have)})
+        spool_kind = " ".join(x for x in (sp.get("material"), sp.get("material_type")) if x)
         if sl.get("type") and sp.get("material") and type_score(sl.get("type"), sp) == 0:
+            out.append({"slot": k, "kind": "type", "text": "%s is %s, spool %s is %s" % (name, sl.get("type"), c, spool_kind)})
+        elif sl and slot_is_support(sl) != spool_is_support(sp):
             out.append({"slot": k, "kind": "type", "text": "%s is %s, spool %s is %s" % (
-                name, sl.get("type"), c, " ".join(x for x in (sp.get("material"), sp.get("material_type")) if x))})
+                name, "support filament" if slot_is_support(sl) else "not support filament", c, spool_kind)})
         if len(_hexes(sp.get("rgb"))) == 1 and first_hex(sl.get("color")) \
                 and colour_distance(sl.get("color"), sp.get("rgb")) > COLOUR_WARN:
             out.append({"slot": k, "kind": "colour", "text": "%s colour %s doesn't look like spool %s (%s %s)" % (
@@ -608,7 +628,7 @@ def slice_checks(grams, slots, links, spools, printer_name, code="", margin=10):
         if ln.get("replaced"):
             old = by_code.get(ln["replaced"]) or {}
             out.append({"slot": k, "kind": "relinked", "text": "%s uses %s from the AMS, not %s that you linked: 3DFP has "
-                        "that one at “%s” (Clear links in Slots removes old links)" % (
+                        "that one at “%s” (Reset spool links in Slots removes old links)" % (
                             name, c, ln["replaced"], old.get("location") or "Shelf")})
         if ln.get("source") == "manual" and printer:
             if not pos or pos[0] != printer:
@@ -618,7 +638,7 @@ def slice_checks(grams, slots, links, spools, printer_name, code="", margin=10):
 
 
 def ams_load_plan(spools, printer_name, code, nslots):
-    """Load my AMS: the spools 3DFP has in this printer, in AMS order, onto Orca's filament slots 1..nslots.
+    """Fill slots from 3DFP: the spools 3DFP has in this printer, in AMS order, onto Orca's filament slots 1..nslots.
     -> (printer, [(slot, label, spool)], left_over [(label, spool)])."""
     printer, here = printer_spools(spools, printer_name, code)
     rows = [(label, sp) for label, _key, sp in here]
@@ -810,7 +830,9 @@ main{flex:1;overflow:auto;padding:10px 12px}
 section{display:none}section.on{display:block}
 input,select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:5px 7px}
 input:focus,select:focus{outline:2px solid color-mix(in srgb,var(--accent) 40%,transparent);border-color:var(--accent)}
-.row{display:flex;gap:6px;align-items:center}.grow{flex:1;min-width:0}
+.row{display:flex;gap:6px;align-items:center}.grow{flex:1;min-width:0}.row.wrap{flex-wrap:wrap}
+#tip{position:fixed;z-index:50;display:none;max-width:250px;padding:7px 9px;border-radius:6px;background:var(--bg);color:var(--fg);
+border:1px solid var(--border);box-shadow:0 3px 10px rgba(0,0,0,.3);font-size:11.5px;line-height:1.4;pointer-events:none;white-space:normal}
 .btn{font:inherit;font-weight:600;border:0;border-radius:6px;padding:6px 10px;background:var(--accent);color:var(--accent-fg);cursor:pointer;white-space:nowrap}
 .btn.ghost{background:var(--card);color:var(--fg);border:1px solid var(--border)}
 .btn:disabled{opacity:.5;cursor:default}
@@ -869,9 +891,9 @@ a{color:var(--accent);cursor:pointer;text-decoration:none}
 </section>
 <section id="slots">
   <div class="card"><div class="label">Spool in each filament slot</div><div id="slotlist"></div>
-  <div class="row" style="margin-top:8px"><button class="btn ghost" id="slref">Refresh slots</button>
-  <button class="btn ghost" id="loadams" title="Set every filament slot from the spools 3DFP has in this printer's AMS, in AMS order">Load my AMS</button>
-  <button class="btn ghost" id="clearlinks" title="Remove the spools you picked for slots by hand, so auto-link picks them">Clear links</button></div></div>
+  <div class="row wrap" style="margin-top:8px"><button class="btn ghost" id="slref" data-tip="Reads OrcaSlicer's filament slots again (presets and colours) and updates the AMS positions and spools shown above. Use it after changing filaments in OrcaSlicer. It doesn't contact 3DFP.">Reread Orca slots</button>
+  <button class="btn ghost" id="loadams" data-tip="Sets OrcaSlicer's filament slots to the spools your 3DFP locations place in this printer (it doesn't read the AMS itself): slot 1 gets the first AMS position, slot 2 the next, and so on (AMS HT and external spools last). Each slot gets that spool's 3DFP preset and colour, replacing the filament it has now. Press twice to confirm.">Fill slots from 3DFP</button>
+  <button class="btn ghost" id="clearlinks" data-tip="Removes every spool you picked for a slot by hand. With auto-link on, each slot then uses the spool 3DFP has in this printer's AMS with the same material and the closest colour. OrcaSlicer's slots and your 3DFP spools don't change. Press twice to confirm.">Reset spool links</button></div></div>
   <div class="card"><div class="label">Last slice</div><div id="slice" class="meta" style="white-space:normal">Slice a plate to see the grams per slot.</div>
   <div id="checks"></div>
   <div class="row" style="margin-top:8px"><button class="btn" id="deduct" disabled>Deduct from 3DFP spools</button>
@@ -913,6 +935,17 @@ function tab(t){document.querySelectorAll('nav button').forEach(b=>b.classList.t
  if(t==='history')post({type:'history'});}
 function arm(b,label,fire){if(b.dataset.armed){fire();return}const old=b.textContent;b.dataset.armed='1';b.textContent=label;
  setTimeout(()=>{if(b.isConnected){delete b.dataset.armed;b.textContent=old}},4000)}
+// hover help for elements with data-tip: drawn by the page, since the panel's web view may not show title tooltips
+const tipBox=document.createElement('div');tipBox.id='tip';tipBox.setAttribute('role','tooltip');document.body.appendChild(tipBox);
+let tipTimer=0,tipFor=null;
+function tipHide(){clearTimeout(tipTimer);tipFor=null;tipBox.style.display='none'}
+function tipShow(el){tipBox.textContent=el.dataset.tip;tipBox.style.display='block';const r=el.getBoundingClientRect(),w=tipBox.offsetWidth,h=tipBox.offsetHeight;
+ let x=Math.min(Math.max(4,r.left),innerWidth-w-4),y=r.bottom+6;if(y+h>innerHeight-4)y=Math.max(4,r.top-h-6);tipBox.style.left=x+'px';tipBox.style.top=y+'px'}
+document.addEventListener('mouseover',e=>{const el=e.target.closest&&e.target.closest('[data-tip]');if(el===tipFor)return;tipHide();
+ if(el){tipFor=el;tipTimer=setTimeout(()=>tipShow(el),350)}});
+document.addEventListener('focusin',e=>{const el=e.target.closest&&e.target.closest('[data-tip]');tipHide();if(el){tipFor=el;tipShow(el)}});
+document.addEventListener('focusout',tipHide);document.addEventListener('mousedown',tipHide);document.addEventListener('scroll',tipHide,true);
+document.querySelectorAll('[data-tip]').forEach(el=>el.setAttribute('aria-label',el.textContent+': '+el.dataset.tip));
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.tab));
 document.querySelectorAll('[data-goto]').forEach(a=>a.onclick=()=>tab(a.dataset.goto));
 function sw(rgb){const c=String(rgb||'').match(/#[0-9a-f]{6}/ig)||[];let bg='repeating-linear-gradient(45deg,#ccc 0 3px,#fff 3px 6px)';
@@ -985,8 +1018,8 @@ function renderSlots(){const box=$('slotlist');if(!S.slots.length){box.innerHTML
  else{$('slice').textContent='Slice a plate to see the grams per slot.';$('deduct').disabled=true;$('checks').innerHTML=''}
  const u=S.last_undo;$('undo').style.display=u?'':'none';$('undoinfo').textContent=u?'Last: '+u.text:'';}
 $('slref').onclick=()=>post({type:'state'});$('deduct').onclick=()=>post({type:'deduct'});
-$('loadams').onclick=()=>arm($('loadams'),'Replace slots?',()=>post({type:'load_ams'}));
-$('clearlinks').onclick=()=>arm($('clearlinks'),'Clear all?',()=>post({type:'clear_links'}));
+$('loadams').onclick=()=>arm($('loadams'),'Replace all slots?',()=>post({type:'load_ams'}));
+$('clearlinks').onclick=()=>arm($('clearlinks'),'Remove all links?',()=>post({type:'clear_links'}));
 $('undo').onclick=()=>{const u=S.last_undo;if(u)arm($('undo'),'Put it back?',()=>post({type:'undo',id:u.id}))};
 function renderHistory(){const box=$('hlist');if(!HIST)return;if(!HIST.length){box.innerHTML='<div class="empty">Nothing yet. Deductions show here after a print.</div>';return}
  const K={deduct:'Deducted',empty:'Marked empty',undo:'Undone'};
@@ -1286,7 +1319,12 @@ if orca is not None:
                         types = []
                     if len(types) < len(names):  # fall back to each preset's own type
                         types = list(types) + [self._preset_type(b, n) for n in names[len(types):]]
-                    st["slots"] = [{"preset": n, "color": colors[i] if i < len(colors) else "", "type": types[i] or ""}
+                    try:  # support filament has the same type as the material it supports (PLA)
+                        sup = [str(v).strip().lower() in ("1", "true") for v in as_list(b.full_config_value("filament_is_support"))]
+                    except Exception:
+                        sup = []
+                    st["slots"] = [{"preset": n, "color": colors[i] if i < len(colors) else "", "type": types[i] or "",
+                                    "support": sup[i] if i < len(sup) else None}
                                    for i, n in enumerate(names)]
                 except Exception:
                     pass
@@ -2013,7 +2051,7 @@ if orca is not None:
             self.set_setting("slot_spools", links)
             if left:
                 lines.append("OrcaSlicer has %d filament slots and %s has %d spools: add %d filament%s in OrcaSlicer's "
-                             "list, then press Load my AMS again for %s." % (
+                             "list, then press Fill slots from 3DFP again for %s." % (
                                  len(st["slots"]), printer, len(plan) + len(left), len(left), "" if len(left) == 1 else "s",
                                  ", ".join(location_name(_sp.get("location")) or label for label, _sp in left)))
             elif len(plan) < len(st["slots"]):

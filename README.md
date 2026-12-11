@@ -24,7 +24,7 @@ A **3DFP** panel docks on the right of the Prepare/Preview tabs:
 |---|---|
 | **Find** | Search the 3DFP catalog (brand, material, colour, hex). Click a filament for temps, density, flow ratio, max volumetric speed, price. |
 | **Spools** | Your 3DFP spools with grams left and location. **low stock** lists the spools under the low stock weight (150 g by default), lowest first; **Totals** shows the filament left per material. Open a spool for **Mark empty**. |
-| **Slots** | Link each filament slot to a spool; **Load my AMS**; the grams per slot from the last slice and its checks; **Deduct from 3DFP spools** and **Undo last deduction**. |
+| **Slots** | Link each filament slot to a spool; **Reread Orca slots**, **Fill slots from 3DFP** and **Reset spool links** (hover over a button for what it does); the grams per slot from the last slice and its checks; **Deduct from 3DFP spools** and **Undo last deduction**. |
 | **History** | Every deduction, spool marked empty and undo, newest first, each with **Undo**. |
 | **Settings** | API key, printer/nozzle override (auto-detected from the printer preset, e.g. H2C / P2S, 0.4), pressure advance, options below. |
 
@@ -49,7 +49,7 @@ Which spool a slot uses:
    that 3DFP has somewhere other than this printer (on a shelf, in the other printer) was swapped out since you picked it:
    if a spool in the printer's AMS matches the slot, auto-link uses that one instead, and the slice check says so.
 2. Otherwise (**Link slots to spools automatically**, on by default), the spool your 3DFP spool list places in the
-   selected printer's AMS. It must have the same filament type, and the closest colour wins. On a tie, the first AMS
+   selected printer's AMS. It must have the same filament type, and the closest colour wins. Support filament (such as Bambu Support For PLA/PETG, whose type is PLA) only matches a spool that 3DFP lists as support, and a plain PLA slot never gets a support spool. On a tie, the first AMS
    position wins, and the other spool is shown as an alternative. The plugin re-reads your spools when the print starts
    (one more request), so the 3DFP locations need to be current. [3DFP AMS Sync](#3dfp-ams-sync) keeps
    them current, or you can set them on 3DFP by hand. 3DFP locations look like `Printer: H2C, AMS: A-1`, `Printer: H2C, AMS: HT-A-1` or
@@ -63,7 +63,7 @@ remap a slot to a different tray there, pick that spool in **Slots** before send
 named as in your 3DFP locations, so `Slot 1 (AMS: A-2)` is the spool in AMS A-2. For a slot you linked by hand it's that spool's
 position; otherwise it's the spool auto-link would pick for the slot (marked *auto*, and with *or* when two spools match
 equally). A slot you linked by hand to a spool that 3DFP has outside this printer shows that spool's location (such as
-`Shelf: To Review`) in the warning colour: pick the loaded spool, or press **Clear links** to remove all hand-picked links so
+`Shelf: To Review`) in the warning colour: pick the loaded spool, or press **Reset spool links** to remove all hand-picked links so
 auto-link takes over. The Slots list, the **Use in slot** picker, *Last slice* and the slice-check warnings all use these names.
 
 With auto-link on, the plugin doesn't link a slot to a spool just because it uses a preset that was linked to that spool
@@ -74,19 +74,21 @@ preset again.
 spool each used slot would be deducted from and warns, in a notification and under *Last slice* in Slots, when:
 - the spool doesn't have enough filament for the print plus a spare margin (**Spare filament**, 10 g by default). A spool used by
   several slots is checked against their total;
-- the spool's material doesn't match the slot's filament type (PLA slot, PETG spool), or its colour is clearly different;
+- the spool's material doesn't match the slot's filament type (PLA slot, PETG spool, or a support slot and a spool that isn't support), or its colour is clearly different;
 - a slot you linked by hand has a spool that 3DFP has somewhere other than this printer (on a shelf, in the other printer), which
   usually means the spool was swapped since (with auto-link on, the warning says which AMS spool is used instead);
 - a linked spool isn't in your 3DFP spools any more.
 
 It uses the spool list the plugin already has, and reloads it (one request) only when it's more than an hour old.
 
-**Load my AMS** (Slots) sets the filament slots from the spools 3DFP has in the selected printer: slot 1 gets the spool in AMS
+**Fill slots from 3DFP** (Slots) sets the filament slots from the spools your 3DFP locations place in the selected printer (it doesn't read the AMS itself): slot 1 gets the spool in AMS
 A-1, slot 2 the next AMS position, and so on (AMS HT and external spools last). Each slot gets that spool's 3DFP preset, as
 with **Use in slot**, and its colour. With auto-link on, any link you set by hand on those slots is removed, because auto-link finds the
 spools from their locations; with it off, the slots are linked to the spools. If OrcaSlicer has fewer filament slots than the AMS
 has spools, the result says how many to add. Press it twice: the first press asks you to confirm. It costs one request for the
 spool list plus one per spool.
+
+**Reread Orca slots** reads OrcaSlicer's filament slots again and updates the positions and spools shown, without contacting 3DFP.
 
 **Undo** puts back what a deduction or **Mark empty** took off. It adds the grams to the spool's weight on 3DFP now, so
 anything deducted since stays deducted. A spool that 3DFP moved to *Empty* goes back to its location from before. If you undo the

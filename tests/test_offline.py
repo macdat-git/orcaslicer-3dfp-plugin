@@ -205,6 +205,27 @@ check("manual link wins", (links["1"]["code"], links["1"]["source"]), ("MANUAL",
 check("no ABS in the AMS", [u["slot"] for u in unmatched], ["5"])
 check("empty spool skipped", m.link_slots([{"type": "PLA", "color": "#FFFFFF"}], [1.0], [spools[6]], H2C)[0], {})
 check("printer not in 3DFP", m.link_slots(slots, [1.0], spools, "Voron 2.4")[1][0]["slot"], "1")
+# support filament is type PLA too: it only matches support spools, and plain PLA never gets a support spool
+sup_spools = [sp("BK", "PLA", "Basic", "#000000", "Printer: H2C, AMS: B-3"),
+              {"short_code": "SU", "material": "PLA", "material_type": "Support", "color": "Support for PLA/PETG Nature (65102)",
+               "rgb": "#FBF5E4", "location": "Printer: H2C, AMS: C-1", "remaining_grams": 700}]
+sup_slot = {"preset": "Bambu Support For PLA/PETG @BBL H2C", "color": "#000000", "type": "PLA"}
+check("support slot by preset name", m.slot_is_support(sup_slot), True)
+check("support from OrcaSlicer's flag wins", m.slot_is_support(dict(sup_slot, support=False)), False)
+check("support spool", (m.spool_is_support(sup_spools[1]), m.spool_is_support(sup_spools[0])), (True, False))
+links, unmatched = m.link_slots([{"preset": "Bambu PLA Basic @BBL H2C", "color": "#000000", "type": "PLA"}, sup_slot],
+                                [1.0, 1.0], sup_spools, H2C)
+check("support slot gets the support spool, not the black PLA",
+      (links["1"]["code"], links["2"]["code"], links["2"]["where"]), ("BK", "SU", "H2C C-1"))
+check("plain PLA slot never gets the support spool",
+      m.link_slots([{"preset": "Bambu PLA Basic @BBL H2C", "color": "#FBF5E4", "type": "PLA"}], [1.0], sup_spools[1:], H2C)[1][0]["why"],
+      "no PLA spool in H2C's AMS on 3DFP")
+check("no support spool: says so", m.link_slots([sup_slot], [1.0], sup_spools[:1], H2C)[1][0]["why"],
+      "no PLA support spool in H2C's AMS on 3DFP")
+check("slot position for support", m.slot_positions([sup_slot], sup_spools, H2C, "H2C")["1"]["name"], "AMS: C-1")
+check("support linked to a plain PLA spool is flagged", [c["text"] for c in m.slice_checks(
+    [1.0], [sup_slot], {"1": {"code": "BK", "source": "manual"}}, sup_spools, H2C, "H2C", 0) if c["kind"] == "type"],
+      ["Slot 1 (AMS: B-3) is support filament, spool BK is PLA Basic"])
 # a hand link to a spool 3DFP has on a shelf (swapped out) gives way to the matching AMS spool
 links, unmatched = m.link_slots(slots, [0, 7.0], spools, H2C, manual={"2": "S9"})
 check("stale hand link replaced by the AMS spool", (links["2"]["code"], links["2"]["source"], links["2"].get("replaced")),

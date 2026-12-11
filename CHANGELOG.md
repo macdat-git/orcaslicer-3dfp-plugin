@@ -3,6 +3,19 @@
 The 3DFP API that this plugin uses is a paid, subscription-based add-on to a 3dfilamentprofiles.com account
 (also included in some Patreon tiers). Without an API key the plugin can't do anything.
 
+## 1.2.4 (2026-12-11)
+
+**Support filament finds its spool.** Support filament such as Bambu Support For PLA/PETG has filament type PLA, so
+auto-link took it for plain PLA and showed (and would deduct from) a black PLA spool. Now a support slot only matches
+a spool that 3DFP lists as support, and a plain PLA slot never gets a support spool. The slice check warns when a slot
+and its spool differ in this, for example a hand link from a support slot to a PLA Basic spool.
+
+**Clearer Slots buttons, with help on hover.** The three buttons under the slot list are renamed, and hovering over one
+explains what it does:
+- **Reread Orca slots** (was *Refresh slots*): reads OrcaSlicer's filament slots again, without contacting 3DFP.
+- **Fill slots from 3DFP** (was *Load my AMS*): sets the slots from the spools your 3DFP locations place in this printer.
+- **Reset spool links** (was *Clear links*): removes the spools you picked for slots by hand, so auto-link picks them.
+
 ## 1.2.3 (2026-12-04)
 
 **The panel opens when OrcaSlicer starts.** It used to open only when a project was opened, so it stayed closed when
