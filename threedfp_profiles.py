@@ -4,7 +4,7 @@
 #
 # [tool.orcaslicer.plugin]
 # name = "3D Filament Profiles"
-# description = "Connects OrcaSlicer to 3dfilamentprofiles.com: search the filament catalog or your own spools, pull a ready-made OrcaSlicer filament preset (your calibrated values for your spools), apply it to a filament slot and save it as a user preset, or load every slot from the spools in your printer's AMS. Checks each slice for spools that are short of filament or don't match the slot, deducts what a print used from your 3DFP spools, and keeps a history with undo. Also: low stock filter, totals per material, mark a spool empty. Needs a 3DFP API key: API access is a paid, subscription-based add-on to a 3dfilamentprofiles.com account (also included in some Patreon tiers)."
+# description = "Connects OrcaSlicer to 3dfilamentprofiles.com: search the filament catalog or your own spools, pull a ready-made OrcaSlicer filament preset (your calibrated values for your spools), apply it to a filament slot and save it as a user preset, or fill every slot from the spools your 3DFP locations place in your printer's AMS. Labels each slot with its AMS position as 3DFP names it (AMS: A-2) and links it to the spool loaded there, support filament included; an old hand link to a spool that has left the printer gives way to the one in the AMS. Checks each slice for spools that are short of filament or don't match the slot, deducts what a print used from your 3DFP spools, and keeps a history with undo. Also: low stock filter, totals per material, mark a spool empty, help on hover for the Slots buttons, and the panel opens when OrcaSlicer starts. Needs a 3DFP API key: API access is a paid, subscription-based add-on to a 3dfilamentprofiles.com account (also included in some Patreon tiers)."
 # author = "Andy Mackey"
 # version = "1.2.4"
 # ///
@@ -17,11 +17,16 @@ What it does, from a panel docked beside the 3D view:
   * For either, "Use in slot N" fetches 3DFP's OrcaSlicer preset for your printer + nozzle, puts its
     values on the matching system preset in that filament slot (shows as an unsaved edit), and saves
     it as a user preset file so it is in the filament list from the next start.
-  * Slots     link each filament slot to a 3DFP spool; after a print starts (or on demand) the grams
-    the slice used are deducted from those spools in one API request. Each slice is checked first: a
-    spool short of filament, a type or colour that doesn't match the slot, a manual link to a spool
-    3DFP has elsewhere. "Fill slots from 3DFP" sets every slot from the spools 3DFP has in this printer's AMS.
+  * Slots     each filament slot is labelled with its AMS position as 3DFP names it ("AMS: A-2") and
+    linked to a 3DFP spool, by hand or automatically (the spool 3DFP has in this printer's AMS with the
+    same type, support or not, and the closest colour; a hand link to a spool that has left the printer
+    gives way to it). After a print starts (or on demand) the grams the slice used are deducted from
+    those spools in one API request. Each slice is checked first: a spool short of filament, a type or
+    colour that doesn't match the slot, a manual link to a spool 3DFP has elsewhere. Buttons, each with
+    hover help: "Reread Orca slots", "Fill slots from 3DFP" (every slot from the spools 3DFP has in this
+    printer's AMS) and "Reset spool links".
   * History   every deduction and spool marked empty, each with Undo (puts the grams back).
+The panel opens when OrcaSlicer starts (Settings can turn that off).
 
 The API client and helpers at the top have no dependency on the `orca` module, so they can be tested
 with any Python 3.12 (see the __main__ block at the bottom).

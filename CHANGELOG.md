@@ -16,6 +16,9 @@ explains what it does:
 - **Fill slots from 3DFP** (was *Load my AMS*): sets the slots from the spools your 3DFP locations place in this printer.
 - **Reset spool links** (was *Clear links*): removes the spools you picked for slots by hand, so auto-link picks them.
 
+**Description.** The plugin description lists the features added since 1.2.0: slot positions, support filament matching,
+stale hand links giving way to the AMS spool, help on hover, and the panel opening when OrcaSlicer starts.
+
 ## 1.2.3 (2026-12-04)
 
 **The panel opens when OrcaSlicer starts.** It used to open only when a project was opened, so it stayed closed when
