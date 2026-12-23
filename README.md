@@ -25,7 +25,7 @@ A **3DFP** panel docks on the right of the Prepare/Preview tabs:
 | **Find** | Search the 3DFP catalog (brand, material, colour, hex). Click a filament for temps, density, flow ratio, max volumetric speed, price. |
 | **Spools** | Your 3DFP spools with grams left and location. **low stock** lists the spools under the low stock weight (150 g by default), lowest first; **Totals** shows the filament left per material. Open a spool for **Mark empty**. |
 | **Slots** | Link each filament slot to a spool; **Reread Orca slots**, **Fill slots from 3DFP** and **Reset spool links** (hover over a button for what it does); the grams per slot from the last slice and its checks; **Deduct from 3DFP spools** and **Undo last deduction**. |
-| **History** | Every deduction, spool marked empty and undo, newest first, each with **Undo**. |
+| **History** | Every deduction, spool replaced during a print, spool marked empty and undo, newest first, each with **Undo**. |
 | **Settings** | API key, printer/nozzle override (auto-detected from the printer preset, e.g. H2C / P2S, 0.4), pressure advance, options below. |
 
 **Use in slot N** (for a catalog filament or one of your spools):
@@ -93,6 +93,12 @@ spool list plus one per spool.
 
 **Reread Orca slots** reads OrcaSlicer's filament slots again and updates the positions and spools shown, without contacting 3DFP.
 
+**A spool replaced during a print** (needs [3DFP AMS Sync](#3dfp-ams-sync)): the whole print is deducted when it's sent, from the
+spools loaded then. If a spool runs out and you put in another one, or AMS auto-refill switches to a backup, the service sees at
+which layer that happened and deducts the rest of the print from the new spool. For that the plugin leaves the grams used by the
+end of each layer in `print_jobs.json`, and shows the service's changes (`spool_swaps.json`) in History as *Spool replaced during a
+print*.
+
 **Undo** puts back what a deduction or **Mark empty** took off. It adds the grams to the spool's weight on 3DFP now, so
 anything deducted since stays deducted. A spool that 3DFP moved to *Empty* goes back to its location from before, or to your Shelf
 if another spool is in that AMS slot by now. If you undo the
@@ -107,7 +113,8 @@ Slices, slice checks, print starts, the links chosen and each deduction are logg
 
 [**3DFP AMS Sync**](https://github.com/macdat-git/3dfp-ams-sync) is a separate, optional companion service for Windows. It watches
 your Bambu Lab printers over the local network and moves spools between 3DFP locations as you load and unload the AMS, so the
-auto-link above always finds the right spool. It also adds new Bambu RFID spools to your 3DFP spools. To get it:
+auto-link above always finds the right spool. It also adds new Bambu RFID spools to your 3DFP spools, and splits a print's
+deduction when a spool is replaced part-way. To get it:
 
 1. Download it from GitHub (**Code → Download ZIP** on the [repository page](https://github.com/macdat-git/3dfp-ams-sync)) and unpack it, or
    run `git clone https://github.com/macdat-git/3dfp-ams-sync.git`.

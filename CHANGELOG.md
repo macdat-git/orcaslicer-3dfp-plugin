@@ -3,6 +3,21 @@
 The 3DFP API that this plugin uses is a paid, subscription-based add-on to a 3dfilamentprofiles.com account
 (also included in some Patreon tiers). Without an API key the plugin can't do anything.
 
+## 1.3.0 (2026-12-23)
+
+**A spool that runs out during a print.** When you replace it with another one (or AMS auto-refill switches to a backup), the
+rest of the print is now deducted from the new spool. This needs the companion service, [3DFP AMS Sync](https://github.com/macdat-git/3dfp-ams-sync),
+updated and running: the plugin works out how much each spool has used by the end of every layer, and the service sees on the
+printer at which layer the spool changed. The change shows in History as *Spool replaced during a print*, with **Undo**.
+Without the service nothing changes.
+
+## 1.2.7 (2026-12-23)
+
+**The slot picker keeps your choice.** In Spools, clicking the slot picker next to *Use in slot* redrew the list, so the
+picker closed and stayed on slot 1. In Find, it went back to slot 1 when the filament's details arrived or another action
+finished. Now it stays open while you choose, and each filament and spool keeps the slot you picked for it, also after
+*Use in slot*. Thanks to the user who reported this on Orca Cloud.
+
 ## 1.2.6 (2026-12-22)
 
 **Undo works after a spool ran out.** When a print emptied a spool, 3DFP moved it to *Empty*, and Undo tried to put it back

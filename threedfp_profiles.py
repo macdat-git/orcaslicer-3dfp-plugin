@@ -4,9 +4,9 @@
 #
 # [tool.orcaslicer.plugin]
 # name = "3D Filament Profiles"
-# description = "Connects OrcaSlicer to 3dfilamentprofiles.com: search the filament catalog or your own spools, pull a ready-made OrcaSlicer filament preset (your calibrated values for your spools), apply it to a filament slot and save it as a user preset, or fill every slot from the spools your 3DFP locations place in your printer's AMS. Labels each slot with its AMS position as 3DFP names it (AMS: A-2) and links it to the spool loaded there, support filament included; an old hand link to a spool that has left the printer gives way to the one in the AMS. Checks each slice for spools that are short of filament or don't match the slot, deducts what a print used from your 3DFP spools, and keeps a history with undo. Also: low stock filter, totals per material, mark a spool empty, help on hover for the Slots buttons, and the panel opens when OrcaSlicer starts. Needs a 3DFP API key: API access is a paid, subscription-based add-on to a 3dfilamentprofiles.com account (also included in some Patreon tiers)."
+# description = "Connects OrcaSlicer to 3dfilamentprofiles.com: search the filament catalog or your own spools, pull a ready-made OrcaSlicer filament preset (your calibrated values for your spools), apply it to a filament slot and save it as a user preset, or fill every slot from the spools your 3DFP locations place in your printer's AMS. Labels each slot with its AMS position as 3DFP names it (AMS: A-2) and links it to the spool loaded there, support filament included; an old hand link to a spool that has left the printer gives way to the one in the AMS. Checks each slice for spools that are short of filament or don't match the slot, deducts what a print used from your 3DFP spools, and keeps a history with undo. With the companion service 3DFP AMS Sync, a spool that runs out during a print is followed: the rest is deducted from its replacement. Also: low stock filter, totals per material, mark a spool empty, help on hover for the Slots buttons, and the panel opens when OrcaSlicer starts. Needs a 3DFP API key: API access is a paid, subscription-based add-on to a 3dfilamentprofiles.com account (also included in some Patreon tiers)."
 # author = "Andy Mackey"
-# version = "1.2.6"
+# version = "1.3.0"
 # ///
 """OrcaSlicer 2.5 plugin for the 3D Filament Profiles API (https://3dfilamentprofiles.com/docs/api).
 
@@ -26,7 +26,7 @@ What it does, from a panel docked beside the 3D view:
     colour that doesn't match the slot, a manual link to a spool 3DFP has elsewhere. Buttons, each with
     hover help: "Reread Orca slots", "Fill slots from 3DFP" (every slot from the spools 3DFP has in this
     printer's AMS) and "Reset spool links".
-  * History   every deduction and spool marked empty, each with Undo (puts the grams back).
+  * History   every deduction, spool replaced during a print and spool marked empty, each with Undo.
 The panel opens when OrcaSlicer starts (Settings can turn that off).
 
 The API client and helpers at the top have no dependency on the `orca` module, so they can be tested
@@ -42,7 +42,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-PLUGIN_VERSION = "1.2.6"
+PLUGIN_VERSION = "1.3.0"
 SITE = "https://3dfilamentprofiles.com"
 API_BASE = SITE + "/api/v1"
 USER_AGENT = "OrcaSlicer-3DFP-Plugin/" + PLUGIN_VERSION
@@ -406,6 +406,75 @@ def gcode_grams(path, head_bytes=80_000, tail_bytes=400_000):
         if m:
             return [float(m.group(1))]
     return []
+
+
+# --- grams used by the end of each layer, for a spool that is replaced during a print (3DFP AMS Sync does that part)
+GCODE_STEP = re.compile(rb"^(?:G[0-3] [^;\r\n]*?E(-?\d*\.?\d+)|T(\d+)|M73 L(\d+)|(; ?(?:CHANGE_LAYER|LAYER_CHANGE))|(M82))", re.M)
+
+
+def layer_grams(data, grams):
+    """data: a whole G-code file (bytes). grams: the slicer's total per filament. -> {"1": [g0, g1, ... gN]}: what
+    filament 1 has used by the end of each layer (g0: before layer 1), for the filaments with grams. {} when the file
+    can't be split into layers. The slicer's own totals set the scale, so density and diameter don't matter."""
+    marks = b"\nM73 L" in data  # the layer number Bambu printers report; other G-code is counted by its layer comments
+    tool, layer, used, by_layer = 0, 0, {}, []
+    for m in GCODE_STEP.finditer(data):
+        e, t, n, comment, absolute = m.groups()
+        if e is not None:
+            used[tool] = used.get(tool, 0.0) + float(e)
+        elif t is not None:
+            if int(t) < 255:  # T255 and T1000 and up are printer commands, not filaments
+                tool = int(t)
+        elif absolute:
+            return {}  # absolute extrusion: OrcaSlicer's Bambu profiles never use it
+        elif (n is not None) if marks else comment:
+            new = int(n) if n is not None else layer + 1
+            while layer < new:
+                by_layer.append(dict(used))
+                layer += 1
+    by_layer.append(dict(used))
+    out = {}
+    for i, g in enumerate(grams):
+        total = used.get(i, 0.0)
+        if g > 0.005 and total > 0 and layer:
+            run, col = 0.0, []
+            for u in by_layer:  # a retraction at a layer change must not make the total go down
+                run = max(run, min(g, u.get(i, 0.0) / total * g))
+                col.append(round(run, 2))
+            col[-1] = round(g, 2)
+            out[str(i + 1)] = col
+    return out
+
+
+def print_job(job_id, now, printer, when, by_layer, links, items):
+    """What 3DFP AMS Sync needs to split a print over two spools: per spool, the grams used by the end of each layer, what
+    3DFP took off, and what it had left. None when there's nothing to follow."""
+    spools = []
+    for it in items:
+        cols = [by_layer[k] for k, ln in (links or {}).items() if ln.get("code") == it["code"] and k in by_layer]
+        if cols:
+            where = next((ln.get("where") for ln in links.values() if ln.get("code") == it["code"]), "")
+            spools.append({"code": it["code"], "name": it.get("name"), "where": where, "took": it["grams"],
+                           "after": it.get("after"), "used": [round(sum(v), 2) for v in zip(*cols)]})
+    if not spools:
+        return None
+    return {"id": job_id, "t": now, "printer": printer, "note": when, "layers": len(spools[0]["used"]) - 1, "spools": spools}
+
+
+def merge_swaps(history, swaps):
+    """Add the spool changes 3DFP AMS Sync recorded (spool_swaps.json) to the history, each once, in time order."""
+    have = {e.get("id") for e in history}
+    out = list(history)
+    for e in swaps if isinstance(swaps, list) else []:
+        if not isinstance(e, dict) or e.get("kind") != "swap" or not e.get("id") or e["id"] in have:
+            continue
+        if len(history) >= 299 and e.get("when", "") < history[0].get("when", ""):
+            continue  # it was in the history before and has dropped off the end
+        i = len(out)
+        while i and out[i - 1].get("when", "") > e.get("when", ""):
+            i -= 1
+        out.insert(i, e)
+    return out
 
 
 def deduct_plan(grams, slot_spools):
@@ -977,7 +1046,9 @@ a{color:var(--accent);cursor:pointer;text-decoration:none}
 const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const post=o=>window.orca&&orca.postMessage(o);
-let S={slots:[],slot_spools:{},settings:{}},RES=null,PAGE=1,OPEN=null,SPOOLS=[],DET={},HIST=null,Q=null;
+let S={slots:[],slot_spools:{},settings:{}},RES=null,PAGE=1,OPEN=null,SPOOLS=[],DET={},HIST=null,Q=null,PICK={};
+// redraw a list only when it changed: replacing it would close a slot picker that is open
+function paint(box,h){if(box._h===h)return false;box._h=h;box.innerHTML=h;return true}
 function tab(t){document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));
  document.querySelectorAll('section').forEach(s=>s.classList.toggle('on',s.id===t));$('out').innerHTML='';
  if(t==='history')post({type:'history'});}
@@ -1002,12 +1073,14 @@ function sw(rgb){const c=String(rgb||'').match(/#[0-9a-f]{6}/ig)||[];let bg='rep
 function pos(i){return (S.slot_pos||{})[String(i)]}
 function slotName(i){const p=pos(i);return 'Slot '+i+(p?' ('+esc(p.name)+')':'')}
 function slotOptions(){const n=Math.max(1,S.slots.length);let h='';for(let i=1;i<=n;i++){const s=S.slots[i-1];h+='<option value="'+i+'">'+slotName(i)+(s?' \u2013 '+esc(s.preset).slice(0,28):'')+'</option>'}return h}
-function actions(kind,id,url){return '<div class="actions"><select class="slot-pick">'+slotOptions()+'</select>'+
+function actions(kind,id,url){return '<div class="actions"><select class="slot-pick" data-pick="'+kind+':'+esc(id)+'">'+slotOptions()+'</select>'+
  '<button class="btn" data-act="use" data-kind="'+kind+'" data-id="'+esc(id)+'">Use in slot</button>'+
  '<button class="btn ghost" data-act="save" data-kind="'+kind+'" data-id="'+esc(id)+'" title="Only write the user preset file">Save preset</button>'+
  (kind==='spool'?'<button class="btn ghost" data-empty="'+esc(id)+'" title="Set this spool to 0 g on 3DFP (it moves to your Empty location)">Mark empty</button>':'')+
  (url?'<a data-url="'+esc(url)+'">Open on 3DFP</a>':'')+'</div>'}
-function wireActions(root){root.querySelectorAll('[data-act]').forEach(b=>b.onclick=e=>{e.stopPropagation();
+function wireActions(root){root.querySelectorAll('.slot-pick').forEach(p=>{const v=PICK[p.dataset.pick];  // keep the chosen slot over redraws
+  if(v&&+v<=p.options.length)p.value=v;p.onchange=()=>{PICK[p.dataset.pick]=p.value}});
+ root.querySelectorAll('[data-act]').forEach(b=>b.onclick=e=>{e.stopPropagation();
   const pick=b.parentElement.querySelector('.slot-pick');post({type:b.dataset.act,kind:b.dataset.kind,id:b.dataset.id,slot:+(pick?pick.value:1)})});
  root.querySelectorAll('[data-empty]').forEach(b=>b.onclick=e=>{e.stopPropagation();arm(b,'Set to 0 g?',()=>post({type:'empty',code:b.dataset.empty}))});
  root.querySelectorAll('[data-url]').forEach(a=>a.onclick=e=>{e.stopPropagation();post({type:'open_url',url:a.dataset.url})});}
@@ -1020,13 +1093,16 @@ function detail(d){if(!d)return '<div class="meta">Loading details\u2026</div>';
  '<dt>Density</dt><dd>'+(d.density?(d.density/1000).toFixed(2)+' g/cm\u00b3':'\u2013')+'</dd><dt>Flow ratio</dt><dd>'+t(d.flow_ratio)+'</dd>'+
  '<dt>Max vol. speed</dt><dd>'+t(d.max_volumetric_speed,' mm\u00b3/s')+'</dd><dt>Dry</dt><dd>'+(d.dry_temp_max?esc(d.dry_temp_max)+' \u00b0C, '+t(d.dry_time,' h'):'\u2013')+'</dd>'+
  (d.td_value!=null?'<dt>TD</dt><dd>'+t(d.td_value)+'</dd>':'')+(price?'<dt>Price</dt><dd>'+price+'</dd>':'')+'</dl>'}
-function renderResults(){const box=$('results');if(!RES){return}
- if(!RES.data.length){box.innerHTML='<div class="empty">No filaments found.</div>';$('pager').style.display='none';return}
- box.innerHTML=RES.data.map(f=>{const open=OPEN==='f'+f.id;return '<div class="item'+(open?' open':'')+'" data-fid="'+f.id+'"><div class="head">'+sw(f.rgb)+
+function resultsHtml(){return RES.data.map(f=>{const open=OPEN==='f'+f.id;return '<div class="item'+(open?' open':'')+'" data-fid="'+f.id+'"><div class="head">'+sw(f.rgb)+
   '<div class="grow"><div class="name">'+esc(f.brand_name)+' '+esc(f.material)+(f.material_type?' '+esc(f.material_type):'')+'</div><div class="meta">'+esc(f.color)+(f.rgb?' \u00b7 '+esc(f.rgb):'')+'</div></div>'+
-  (f.discontinued?'<span class="tag grey">discontinued</span>':'')+'</div>'+(open?'<div class="det">'+detail(DET[f.id])+actions('filament',f.id,f.url)+'</div>':'')+'</div>'}).join('');
+  (f.discontinued?'<span class="tag grey">discontinued</span>':'')+'</div>'+(open?'<div class="det"><div class="dinfo">'+detail(DET[f.id])+'</div>'+actions('filament',f.id,f.url)+'</div>':'')+'</div>'}).join('')}
+// put loaded details into the open item without touching its slot picker
+function fillDetails(id){const box=$('results'),el=box.querySelector('.item.open[data-fid="'+(+id)+'"] .dinfo');if(!el||!RES)return renderResults();el.innerHTML=detail(DET[id]);box._h=resultsHtml()}
+function renderResults(){const box=$('results');if(!RES){return}
+ if(!RES.data.length){paint(box,'<div class="empty">No filaments found.</div>');$('pager').style.display='none';return}
+ if(paint(box,resultsHtml())){
  box.querySelectorAll('.item').forEach(el=>el.onclick=()=>{const id=+el.dataset.fid;if(OPEN==='f'+id)return;OPEN='f'+id;if(!DET[id])post({type:'details',id});renderResults()});
- wireActions(box);const last=RES.data.length<RES.limit;$('pager').style.display=(PAGE>1||!last)?'flex':'none';
+ wireActions(box)}const last=RES.data.length<RES.limit;$('pager').style.display=(PAGE>1||!last)?'flex':'none';
  $('prev').disabled=PAGE<=1;$('next').disabled=last||PAGE>=20;$('pinfo').textContent='Page '+PAGE+(RES.total?' of ~'+Math.min(20,Math.ceil(RES.total/RES.limit)):'');}
 function search(p){PAGE=p||1;OPEN=null;post({type:'search',q:$('q').value.trim(),material:$('mat').value,page:PAGE})}
 $('go').onclick=()=>search(1);$('q').onkeydown=e=>{if(e.key==='Enter')search(1)};$('mat').onchange=()=>search(1);
@@ -1044,13 +1120,13 @@ function renderSpools(){const box=$('slist');const f=$('sq').value.trim().toLowe
  let rows=SPOOLS.filter(s=>($('sempty').checked||s.remaining_grams>0)&&(!$('slow').checked||s.remaining_grams<L)&&(!f||[s.short_code,s.brand,s.material,s.material_type,s.color,s.location,s.rgb].join(' ').toLowerCase().includes(f)));
  if($('slow').checked)rows.sort((a,b)=>(a.remaining_grams||0)-(b.remaining_grams||0));
  renderTotals();
- if(!SPOOLS.length){box.innerHTML='<div class="empty">No spools loaded. Press Refresh.</div>';return}
- if(!rows.length){box.innerHTML='<div class="empty">No spools match.</div>';return}
- box.innerHTML=rows.map(s=>{const open=OPEN==='s'+s.short_code;return '<div class="item'+(open?' open':'')+'" data-code="'+esc(s.short_code)+'"><div class="head">'+sw(s.rgb)+
+ if(!SPOOLS.length){paint(box,'<div class="empty">No spools loaded. Press Refresh.</div>');return}
+ if(!rows.length){paint(box,'<div class="empty">No spools match.</div>');return}
+ if(!paint(box,rows.map(s=>{const open=OPEN==='s'+s.short_code;return '<div class="item'+(open?' open':'')+'" data-code="'+esc(s.short_code)+'"><div class="head">'+sw(s.rgb)+
   '<div class="grow"><div class="name">'+spoolLabel(s)+'</div><div class="meta">'+esc(s.short_code)+' \u00b7 '+esc(s.remaining_grams)+' g'+(s.location?' \u00b7 '+esc(s.location):'')+'</div></div>'+
   (s.remaining_grams>0&&s.remaining_grams<L?'<span class="tag low">low</span>':'')+'</div>'+
-  (open?'<div class="det">'+(s.notes?'<div class="meta" style="white-space:normal;margin-bottom:6px">'+esc(s.notes)+'</div>':'')+actions('spool',s.short_code,s.spool_url)+'</div>':'')+'</div>'}).join('');
- box.querySelectorAll('.item').forEach(el=>el.onclick=()=>{OPEN='s'+el.dataset.code;renderSpools()});wireActions(box);}
+  (open?'<div class="det">'+(s.notes?'<div class="meta" style="white-space:normal;margin-bottom:6px">'+esc(s.notes)+'</div>':'')+actions('spool',s.short_code,s.spool_url)+'</div>':'')+'</div>'}).join('')))return;
+ box.querySelectorAll('.item').forEach(el=>el.onclick=()=>{if(OPEN==='s'+el.dataset.code)return;OPEN='s'+el.dataset.code;renderSpools()});wireActions(box);}
 $('sref').onclick=()=>post({type:'spools'});$('sq').oninput=renderSpools;$('sempty').onchange=renderSpools;$('slow').onchange=renderSpools;
 $('stot').onclick=()=>{const b=$('totals');b.style.display=b.style.display==='none'?'':'none';renderTotals()};
 function renderSlots(){const box=$('slotlist');if(!S.slots.length){box.innerHTML='<div class="meta">No filament slots (open the Prepare tab).</div>';return}
@@ -1070,12 +1146,12 @@ $('loadams').onclick=()=>arm($('loadams'),'Replace all slots?',()=>post({type:'l
 $('clearlinks').onclick=()=>arm($('clearlinks'),'Remove all links?',()=>post({type:'clear_links'}));
 $('undo').onclick=()=>{const u=S.last_undo;if(u)arm($('undo'),'Put it back?',()=>post({type:'undo',id:u.id}))};
 function renderHistory(){const box=$('hlist');if(!HIST)return;if(!HIST.length){box.innerHTML='<div class="empty">Nothing yet. Deductions show here after a print.</div>';return}
- const K={deduct:'Deducted',empty:'Marked empty',undo:'Undone'};
+ const K={deduct:'Deducted',empty:'Marked empty',undo:'Undone',swap:'Spool replaced during a print'};
  box.innerHTML=HIST.map(h=>{const tot=(h.items||[]).reduce((a,i)=>a+(+i.grams||0),0);
-  return '<div class="item" style="cursor:default"><div class="head"><div class="grow"><div class="name">'+esc(K[h.kind]||h.kind)+(h.kind==='undo'?'':' '+tot.toFixed(1)+' g')+
+  return '<div class="item" style="cursor:default"><div class="head"><div class="grow"><div class="name">'+esc(K[h.kind]||h.kind)+(h.kind==='undo'||h.kind==='swap'?'':' '+tot.toFixed(1)+' g')+
   (h.printer?' \u00b7 '+esc(h.printer):'')+'</div><div class="meta">'+esc(h.when)+(h.source?' \u00b7 '+esc(h.source):'')+(h.note?' \u00b7 '+esc(h.note):'')+'</div></div>'+
   (h.undone?'<span class="tag grey">undone</span>':(h.kind!=='undo'?'<button class="btn ghost" data-undo="'+esc(h.id)+'">Undo</button>':''))+'</div>'+
-  '<ul class="hl">'+(h.items||[]).map(i=>'<li>'+esc(i.code)+(i.name?' '+esc(i.name):'')+': '+(h.kind==='undo'?'set to '+esc(i.after)+' g':'\u2212'+(+i.grams).toFixed(1)+' g'+(i.after!=null?', '+esc(i.after)+' g left':''))+'</li>').join('')+'</ul></div>'}).join('');
+  '<ul class="hl">'+(h.items||[]).map(i=>'<li>'+esc(i.code)+(i.name?' '+esc(i.name):'')+': '+(h.kind==='undo'?'set to '+esc(i.after)+' g':(+i.grams<0?'+':'\u2212')+Math.abs(+i.grams).toFixed(1)+' g'+(i.after!=null?', '+esc(i.after)+' g left':''))+'</li>').join('')+'</ul></div>'}).join('');
  box.querySelectorAll('[data-undo]').forEach(b=>b.onclick=()=>arm(b,'Put it back?',()=>post({type:'undo',id:b.dataset.undo})));}
 $('href').onclick=()=>post({type:'history'});
 function renderQuota(){if(!Q||!Q.limit){return}$('quota').textContent='API '+Q.remaining+'/'+Q.limit;
@@ -1098,7 +1174,7 @@ function onMsg(d){switch(d.type){
  case 'state':S=d;$('printer').textContent=(d.printer_name||'No printer')+' \u00b7 profiles for '+d.printer_code+' / '+d.nozzle+' mm';$('nokey').style.display=d.has_key?'none':'block';
   if(d.spools&&!SPOOLS.length)SPOOLS=d.spools;fillSettings();renderSlots();renderSpools();if(RES)renderResults();break;
  case 'results':RES=d.result;PAGE=d.page;renderResults();break;
- case 'details':DET[d.id]=d.filament;renderResults();break;
+ case 'details':DET[d.id]=d.filament;fillDetails(d.id);break;
  case 'spools':SPOOLS=d.spools||[];renderSpools();renderSlots();break;
  case 'result':showResult(d);break;
  case 'busy':$('foot').classList.toggle('busy',!!d.on);$('status').textContent=d.text||(d.on?'Working\u2026':'Ready');
@@ -1513,7 +1589,7 @@ if orca is not None:
             self.post({"type": "quota", "limit": q["limit"], "remaining": q["remaining"], "at": q["at"]})
 
         # ----- history: deductions, spools marked empty, undos (history.json, oldest first)
-        def history(self):
+        def _own_history(self):
             h = _read_json("history.json", None)
             if isinstance(h, list):
                 return h
@@ -1527,6 +1603,9 @@ if orca is not None:
             except OSError:
                 pass
             return h
+
+        def history(self):
+            return merge_swaps(self._own_history(), _read_json("spool_swaps.json", []))
 
         def add_history(self, entry, mark_undone=None):
             with self.hist_lock:
@@ -1543,12 +1622,14 @@ if orca is not None:
 
         def last_undoable(self):
             for e in reversed(self.history()):
-                if e.get("kind") in ("deduct", "empty") and not e.get("undone"):
+                if e.get("kind") in ("deduct", "empty", "swap") and not e.get("undone"):
+                    if e["kind"] == "swap":
+                        return {"id": e["id"], "text": "spool replaced during a print: %s (%s)" % (e.get("note", ""), e.get("when", "")[5:16])}
                     what = ", ".join("%.1f g %s %s" % (float(i.get("grams") or 0), "from" if e["kind"] == "deduct" else "on",
                                                        i.get("code")) for i in e.get("items") or [])
                     return {"id": e["id"], "text": "%s %s (%s)" % ("deducted" if e["kind"] == "deduct" else "marked empty",
                                                                     what, e.get("when", "")[5:16])}
-                if e.get("kind") in ("deduct", "empty"):
+                if e.get("kind") in ("deduct", "empty", "swap"):
                     return None  # the newest one is already undone: older ones from the History tab
             return None
 
@@ -1808,8 +1889,12 @@ if orca is not None:
             path = str(getattr(ctx, "msg", "") or "")
             if (ok is not None and getattr(ctx, "code", ok) != ok) or not path.lower().endswith(".gcode") or "\n" in path:
                 return
+            data = b""
             try:
                 grams = gcode_grams(path)
+                if grams and self.ams_sync() and os.path.getsize(path) <= self.LAYERS_MAX_BYTES:
+                    with open(path, "rb") as f:  # read here, inside the callback; split into layers on a thread
+                        data = f.read()
             except OSError as e:
                 self.log("slice: couldn't read the G-code (%s: %s)" % (type(e).__name__, e))
                 return
@@ -1819,12 +1904,53 @@ if orca is not None:
                                    "slots": st.get("slots") or [], "printer_name": st.get("printer_name", ""),
                                    "printer_code": st.get("printer_code", "")}
                 self.log("slice: %s g on %s" % (", ".join("%.2f" % g for g in grams), st.get("printer_name") or "?"))
+                if data:
+                    th = threading.Thread(target=self._layers_job, args=(self.last_slice, data), name="3dfp-layers", daemon=True)
+                    self.last_slice["layers_thread"] = th
+                    th.start()
+                    del data
                 self.post({"type": "refresh"})
                 if self.settings().get("slice_checks", True):
                     threading.Thread(target=self._slice_check_job, args=(self.last_slice,), name="3dfp-check",
                                      daemon=True).start()
             else:
                 self.log("slice: no filament stats in " + os.path.basename(path))
+
+        LAYERS_MAX_BYTES = 300_000_000  # a bigger G-code file isn't split into layers
+
+        def _layers_job(self, ls, data):
+            try:
+                ls["by_layer"] = layer_grams(data, ls["grams"])
+            except Exception as e:
+                self.log("slice: no grams per layer (%s: %s)" % (type(e).__name__, e))
+
+        def write_print_job(self, history_id, items):
+            """Leave the deducted print for 3DFP AMS Sync (print_jobs.json), which follows it on the printer: if a spool runs
+            out and is replaced, the rest of the print is deducted from the new one."""
+            ls = self.last_slice
+            if not items or not self.ams_sync():
+                return
+            if ls.get("layers_thread"):
+                ls["layers_thread"].join(60)
+            printer = printer_spools(self.spools, ls.get("printer_name", ""), ls.get("printer_code", ""))[0]
+            job = print_job(history_id, int(time.time()), printer or "", ls.get("when", ""), ls.get("by_layer") or {},
+                            ls.get("links") or {}, items)
+            if job is None or not printer:
+                self.log("print not followed for spool changes: %s" % ("no 3DFP printer" if job else "no grams per layer"))
+                return
+            jobs = _read_json("print_jobs.json", [])
+            _write_json("print_jobs.json", ((jobs if isinstance(jobs, list) else []) + [job])[-10:])
+
+        def mark_job_undone(self, history_id):
+            """An undone deduction must not be moved to another spool later."""
+            jobs = _read_json("print_jobs.json", [])
+            hit = [j for j in jobs if isinstance(j, dict) and j.get("id") == history_id] if isinstance(jobs, list) else []
+            if hit:
+                hit[0]["undone"] = True
+                try:
+                    _write_json("print_jobs.json", jobs)
+                except OSError as e:
+                    self.log("print_jobs.json not written: %s" % e)
 
         SPOOLS_MAX_AGE = 3600  # a slice check reloads the spool list when it's older than this (1 request)
 
@@ -1984,6 +2110,7 @@ if orca is not None:
                                                   self.last_slice.get("printer_code", ""))[0]
                                    or self.last_slice.get("printer_name", ""),
                         "note": self.last_slice.get("when", ""), "items": items})
+                    self.write_print_job(self.last_slice["history_id"], items)
                 except OSError as e:
                     self.log("history not written: %s" % e)
             if ok_lines:
@@ -2024,7 +2151,7 @@ if orca is not None:
         def job_undo(self, entry_id):
             """Put back what a deduction (or Mark empty) took off: today's weight + those grams, so later changes stay."""
             entry = next((e for e in self.history() if e.get("id") == entry_id), None)
-            if entry is None or entry.get("kind") not in ("deduct", "empty"):
+            if entry is None or entry.get("kind") not in ("deduct", "empty", "swap"):
                 self.result(False, "Nothing to undo: that history entry is gone.")
                 return
             if entry.get("undone"):
@@ -2051,11 +2178,12 @@ if orca is not None:
             ok, bad = self._apply_answer(r, {i["short_code"]: i for i in items})
             lines = ["%s: %s g" % (self._spool_name(e.get("short_code")), e.get("remaining_grams")) for e in ok]
             if ok:
-                self.add_history({"kind": "undo", "note": "undid %s from %s" % (entry["kind"], entry.get("when", "")),
+                self.add_history({"kind": "undo", "note": "undid %s from %s" % ("spool change" if entry["kind"] == "swap" else entry["kind"], entry.get("when", "")),
                                   "printer": entry.get("printer", ""),
                                   "items": [{"code": e.get("short_code"), "name": self._desc(e.get("short_code")),
                                              "grams": 0, "after": e.get("remaining_grams")} for e in ok]},
                                  mark_undone=entry_id)
+                self.mark_job_undone(entry_id)
                 if self.last_slice.get("history_id") == entry_id:
                     self.last_slice["deducted"] = False  # the slice can be deducted again, e.g. after fixing a link
             self.log("undo %s: %s" % (entry_id, "; ".join(lines + bad + problems)))

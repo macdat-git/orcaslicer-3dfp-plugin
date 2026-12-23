@@ -351,6 +351,13 @@ js_path = os.path.join(tempfile.gettempdir(), "threedfp_panel.js")
 with open(js_path, "w", encoding="utf-8") as f:
     f.write(js)
 
+# the slot picker must survive clicks and background refreshes (it used to fall back to slot 1)
+check("clicking inside an open spool doesn't redraw it", "if(OPEN==='s'+el.dataset.code)return;" in js, True)
+check("clicking inside an open filament doesn't redraw it", "if(OPEN==='f'+id)return;" in js, True)
+bodies = {n: re.split(r"\n(?:function |\$\()", js.split("function %s()" % n, 1)[1])[0] for n in ("renderResults", "renderSpools")}
+check("the lists are only replaced through paint()", [n for n, b in bodies.items() if "innerHTML=" in b or "paint(" not in b], [])
+check("the chosen slot is restored after a redraw", "PICK[p.dataset.pick]" in js, True)
+
 # --- load against a stub orca module
 calls = {}
 orca = types.ModuleType("orca")
@@ -476,6 +483,73 @@ cap.job_undo(cap.history()[-1]["id"])
 check("undo retried without the place", (api.sent[-1][1][0]["location"], len(answers)), (None, 0))
 check("undo succeeded and says where it went", (notes[-1][1], "on your Shelf" in " ".join(notes[-1][3])), (True, True))
 check("undone entry marked", cap.history()[-2].get("undone"), True)
+cap.spools = [dict(s) for s in spools]
+
+# --- a spool replaced during a print: grams per layer, the record for 3DFP AMS Sync, and its answer in the history
+GC = b"""; total layer number: 3
+M83
+T0
+G1 X1 E-.8
+G1 X1 E.8
+; CHANGE_LAYER
+M73 L1
+G1 X1 Y1 E10
+G1 X1 E-.5 F1800
+; CHANGE_LAYER
+M73 L2
+T1000
+G2 X1 Y1 I1 E10.5
+M620 S1A H-1
+T1 H-1
+G1 X2 E5 ; E99
+T255
+; CHANGE_LAYER
+M73 L3
+G1 X1 E5
+T0
+G3 X1 E20
+; filament used [g] = 40.00, 2.00, 0.00
+"""
+check("grams by layer", m.layer_grams(GC, [40.0, 2.0, 0.0]), {"1": [0.0, 9.5, 20.0, 40.0], "2": [0.0, 0.0, 1.0, 2.0]})
+check("grams by layer from the comments", m.layer_grams(GC.replace(b"M73 L", b"; M73 L"), [40.0, 2.0])["1"], [0.0, 9.5, 20.0, 40.0])
+check("absolute extrusion isn't split", m.layer_grams(b"M82\n" + GC, [40.0, 2.0]), {})
+check("no layers, no split", m.layer_grams(b"T0\nG1 X1 E5\n", [5.0]), {})
+
+cap.spools = [dict(s) for s in spools]
+api.update = StubApi.update.__get__(api)
+api.deduct = StubApi.deduct.__get__(api)
+real_state = cap._state_safe
+cap._state_safe = lambda: {"slots": slots[:2], "printer_name": H2C, "printer_code": "H2C"}
+gc_path = os.path.join(store, "plate.gcode")
+with open(gc_path, "wb") as f:
+    f.write(GC)
+cap._on_gcode(types.SimpleNamespace(msg=gc_path))
+cap.resolve_links(refresh=False)
+cap.job_deduct(manual=True)
+job = mo._read_json("print_jobs.json", [])[-1]
+check("print left for 3DFP AMS Sync", (job["id"] == cap.history()[-1]["id"], job["printer"], job["layers"],
+                                       [(x["code"], x["took"], x["after"], x["used"]) for x in job["spools"]]),
+      (True, "H2C", 3, [("K2", 40.0, 460.0, [0.0, 9.5, 20.0, 40.0]), ("Y1", 2.0, 498.0, [0.0, 0.0, 1.0, 2.0])]))
+cap.job_undo(job["id"])
+check("undone print is marked for 3DFP AMS Sync", mo._read_json("print_jobs.json", [])[-1].get("undone"), True)
+swap = {"id": "swap-1", "kind": "swap", "source": "AMS Sync", "printer": "H2C", "note": "K2 was replaced at layer 2 of 3",
+        "when": "2099-01-01 10:00:00", "items": [
+            {"code": "K3", "name": "n", "grams": 25.0, "after": 475, "location": None, "location_code": None},
+            {"code": "K2", "name": "n", "grams": -25.0, "after": 485, "location": None, "location_code": None}]}
+mo._write_json("spool_swaps.json", [swap])
+check("spool change shows in the history", cap.history()[-1]["id"], "swap-1")
+check("spool change can be undone", (cap.last_undoable() or {}).get("id"), "swap-1")
+now_g = {x["short_code"]: x["remaining_grams"] for x in cap.spools}
+cap.job_undo("swap-1")
+check("undo reverses the spool change", {i["short_code"]: i["remaining_grams"] - now_g[i["short_code"]] for i in api.sent[-1][1]},
+      {"K3": 25, "K2": -25})
+check("spool change kept once, and undone", [e.get("undone") for e in cap.history() if e.get("id") == "swap-1"], [True])
+cap._state_safe = real_state
+os.remove(os.path.join(storage, "ams_sync.json"))
+n_jobs = len(mo._read_json("print_jobs.json", []))
+cap._on_gcode(types.SimpleNamespace(msg=gc_path))
+check("without AMS Sync the G-code isn't split", "layers_thread" in cap.last_slice, False)
+mo._write_json("ams_sync.json", {"service": "3DFP AMS Sync", "mode": "live"})
 cap.spools = [dict(s) for s in spools]
 
 # 429: sixty requests a minute isn't the monthly quota
