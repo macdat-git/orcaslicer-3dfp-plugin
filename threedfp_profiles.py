@@ -6,7 +6,7 @@
 # name = "3D Filament Profiles"
 # description = "Connects OrcaSlicer to 3dfilamentprofiles.com: search the filament catalog or your own spools, pull a ready-made OrcaSlicer filament preset (your calibrated values for your spools), apply it to a filament slot and save it as a user preset, or fill every slot from the spools your 3DFP locations place in your printer's AMS. Labels each slot with its AMS position as 3DFP names it (AMS: A-2) and links it to the spool loaded there, support filament included; an old hand link to a spool that has left the printer gives way to the one in the AMS. Checks each slice for spools that are short of filament or don't match the slot, deducts what a print used from your 3DFP spools, and keeps a history with undo. Also: low stock filter, totals per material, mark a spool empty, help on hover for the Slots buttons, and the panel opens when OrcaSlicer starts. Needs a 3DFP API key: API access is a paid, subscription-based add-on to a 3dfilamentprofiles.com account (also included in some Patreon tiers)."
 # author = "Andy Mackey"
-# version = "1.2.4"
+# version = "1.2.6"
 # ///
 """OrcaSlicer 2.5 plugin for the 3D Filament Profiles API (https://3dfilamentprofiles.com/docs/api).
 
@@ -19,7 +19,8 @@ What it does, from a panel docked beside the 3D view:
     it as a user preset file so it is in the filament list from the next start.
   * Slots     each filament slot is labelled with its AMS position as 3DFP names it ("AMS: A-2") and
     linked to a 3DFP spool, by hand or automatically (the spool 3DFP has in this printer's AMS with the
-    same type, support or not, and the closest colour; a hand link to a spool that has left the printer
+    same type, support or not, and the closest colour, then the brand and finish in the preset name; a
+    hand link to a spool that has left the printer
     gives way to it). After a print starts (or on demand) the grams the slice used are deducted from
     those spools in one API request. Each slice is checked first: a spool short of filament, a type or
     colour that doesn't match the slot, a manual link to a spool 3DFP has elsewhere. Buttons, each with
@@ -41,7 +42,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-PLUGIN_VERSION = "1.2.4"
+PLUGIN_VERSION = "1.2.6"
 SITE = "https://3dfilamentprofiles.com"
 API_BASE = SITE + "/api/v1"
 USER_AGENT = "OrcaSlicer-3DFP-Plugin/" + PLUGIN_VERSION
@@ -112,6 +113,10 @@ class Client:
                 code, msg = err.get("code") or code, err.get("message") or ""
             except Exception:
                 pass
+            wait = (e.headers or {}).get("Retry-After")
+            if e.code == 429 and wait:  # more than 60 requests in a minute; the monthly quota isn't used up
+                code, msg = "too_fast", "Too many 3DFP requests in one minute. Try again in %s." % (
+                    "%s seconds" % wait if str(wait).isdigit() else "a minute")
             raise ApiError(e.code, code, msg or ("HTTP %d" % e.code)) from None
         except urllib.error.URLError as e:
             raise ApiError(0, "network", "Can't reach 3dfilamentprofiles.com: %s" % (e.reason,)) from None
@@ -164,10 +169,10 @@ class Client:
 
 # Bambu model names -> the printer codes the 3DFP profile endpoint takes. Order matters (longest first).
 PRINTER_CODES = [("H2D Pro", "H2DP"), ("H2DP", "H2DP"), ("H2D", "H2D"), ("H2C", "H2C"), ("H2S", "H2S"),
-                 ("X2D", "X2D"), ("X1 Carbon", "X1C"), ("X1C", "X1C"), ("X1E", "X1C"), ("X1", "X1C"),
+                 ("H3C", "H3C"), ("P3C", "P3C"), ("X2D", "X2D"), ("X1 Carbon", "X1C"), ("X1C", "X1C"), ("X1E", "X1C"), ("X1", "X1C"),
                  ("P1S", "X1C"), ("P1P", "P1P"), ("P2S", "P2S"), ("A1 mini", "A1M"), ("A1M", "A1M"),
                  ("A2L", "A2L"), ("A1", "A1")]
-PRINTER_CHOICES = ["auto", "ANY", "H2C", "P2S", "X1C", "P1P", "A1", "A1M", "A2L", "H2D", "H2DP", "H2S", "X2D"]
+PRINTER_CHOICES = ["auto", "ANY", "H2C", "P2S", "X1C", "P1P", "A1", "A1M", "A2L", "H2D", "H2DP", "H2S", "X2D", "P3C", "H3C"]
 NOZZLES = ["0.2", "0.4", "0.6", "0.8"]
 
 
@@ -415,7 +420,8 @@ def deduct_plan(grams, slot_spools):
 
 # --- auto-link: each used slot -> the spool 3DFP has in this printer's AMS (AMS sync, or the user, keeps the
 # locations current). The OrcaSlicer plugin API doesn't expose the AMS mapping of a print job, so this matches the
-# way OrcaSlicer's own auto-mapping does: same filament type, then the closest colour, then AMS order.
+# way OrcaSlicer's own auto-mapping does: same filament type, then the closest colour, then the brand and finish in the
+# preset name (where OrcaSlicer compares filament IDs), then AMS order.
 LOCATION_RE = re.compile(r"^\s*Printer:\s*(?P<printer>[^,]+?)\s*,\s*(?P<where>.+?)\s*$", re.I)
 AMS_RE = re.compile(r"^AMS:\s*(HT-)?([A-H])-(\d+)$", re.I)
 
@@ -496,6 +502,25 @@ def colour_distance(a, b):
     return ((2 + r / 256) * dr * dr + 4 * dg * dg + (2 + (255 - r) / 256) * db * db) ** 0.5
 
 
+COLOUR_NEAR = 80  # redmean distance within which two spools count as the same colour (black vs #161616 is about 66)
+
+
+def _words(text):
+    return set(re.findall(r"[a-z0-9]+", str(text or "").lower()))
+
+
+def name_score(slot, spool):
+    """How many of the spool's brand and finish words ('Bambu', 'Basic', 'Matte') the slot's preset name has, leaving
+    out the filament type. Tells apart two spools of one type and colour, as OrcaSlicer's own AMS mapping does with
+    the filament ID: 'Bambu PETG Basic @BBL P2S' -> the Bambu Lab PETG Basic spool, not SUNLU PETG High Speed Matte."""
+    preset = _words(str(slot.get("preset") or "").split("@")[0]) - _words(slot.get("type")) - _words(spool.get("material"))
+    if not preset:
+        return 0
+    brand = str(spool.get("brand") or "").split()
+    words = (_words(brand[0]) if brand else set()) | _words(spool.get("material_type"))
+    return len(preset & words)
+
+
 def link_slots(slots, grams, spools, printer_name, code="", manual=None):
     """Choose a spool for every slot that used filament.
     slots: [{"preset", "color", "type"}] (slot 1 first); grams: per-slot grams; manual: {"1": short code} links the
@@ -531,8 +556,8 @@ def link_slots(slots, grams, spools, printer_name, code="", manual=None):
                 continue
             ts = type_score(sl.get("type"), sp)
             if ts:
-                cands.append((-ts, round(colour_distance(sl.get("color"), sp.get("rgb"))), sp.get("short_code") in taken,
-                              key, label, sp))
+                cands.append([-ts, round(colour_distance(sl.get("color"), sp.get("rgb"))), sp.get("short_code") in taken,
+                              -name_score(sl, sp), key, label, sp])
         if not cands:
             if k in away:  # nothing in the AMS fits: keep the hand link (slice checks flag it as stale)
                 links[k] = {"code": away[k], "source": "manual", "where": "", "alts": []}
@@ -541,13 +566,17 @@ def link_slots(slots, grams, spools, printer_name, code="", manual=None):
                 unmatched.append({"slot": k, "why": "no %s%s spool in %s's AMS on 3DFP" % (
                     sl.get("type") or "matching", " support" if support else "", printer)})
             continue
-        cands.sort(key=lambda c: c[:4])
+        # best type first; then, among spools near the closest colour, an unused spool, then the preset name's brand and
+        # finish words, then the exact colour, then AMS order
+        top = min(c[0] for c in cands)
+        near = min(c[1] for c in cands if c[0] == top) + COLOUR_NEAR
+        cands.sort(key=lambda c: (c[0], c[1] > near, c[2], c[3], c[1], c[4]))
         best = cands[0]
-        alts = [c[4] for c in cands[1:] if c[0] == best[0] and abs(c[1] - best[1]) <= 1]
-        links[k] = {"code": best[5].get("short_code"), "source": "auto", "where": "%s %s" % (printer, best[4]), "alts": alts}
+        alts = [c[5] for c in cands[1:] if c[0] == best[0] and c[2] == best[2] and c[3] == best[3] and abs(c[1] - best[1]) <= 1]
+        links[k] = {"code": best[6].get("short_code"), "source": "auto", "where": "%s %s" % (printer, best[5]), "alts": alts}
         if k in away:
             links[k]["replaced"] = away[k]
-        taken.add(best[5].get("short_code"))
+        taken.add(best[6].get("short_code"))
     return links, unmatched
 
 
@@ -676,9 +705,13 @@ def history_from_log(text):
 
 def undo_items(entry, current):
     """The PATCH items that put back what a history entry took off. current: {short_code: spool} as 3DFP has it now.
-    -> (items, problems)."""
+    An emptied spool goes back to where it was. "Shelf" without a location code is how 3DFP shows a spool in no saved
+    location, so that is sent as null. If another spool is in its AMS slot by now, it goes to Shelf too: 3DFP would refuse
+    the whole update, grams included. -> (items, notes for the user)."""
     items, problems = [], []
     for it in entry.get("items") or []:
+        if not float(it.get("grams") or 0):
+            continue  # nothing was taken off this spool
         sp = current.get(it["code"])
         if sp is None:
             problems.append("%s: no longer in your 3DFP spools" % it["code"])
@@ -687,7 +720,17 @@ def undo_items(entry, current):
         body = {"short_code": it["code"], "remaining_grams": max(0, min(10000, target))}
         loc, before = (sp.get("location") or ""), (it.get("location") or "")
         if loc.strip().lower() == "empty" and before and before.strip().lower() != "empty":
-            body["location"] = before  # emptying moved it to Empty: put it back where it was
+            code = it.get("location_code")
+            holder = next((c for c, o in current.items() if c != it["code"] and spool_position(before)
+                           and ((code and o.get("location_code") == code)
+                                or (o.get("location") or "").strip().lower() == before.strip().lower())), None)
+            if holder:
+                body["location"] = None
+                problems.append("%s: %s is in %s now, so it's back on your Shelf" % (it["code"], holder, location_name(before)))
+            elif code:
+                body["location_code"] = code
+            else:
+                body["location"] = None if before.strip().lower() == "shelf" else before
         items.append(body)
     return items, problems
 
@@ -898,7 +941,7 @@ a{color:var(--accent);cursor:pointer;text-decoration:none}
   <div class="card"><div class="label">Spool in each filament slot</div><div id="slotlist"></div>
   <div class="row wrap" style="margin-top:8px"><button class="btn ghost" id="slref" data-tip="Reads OrcaSlicer's filament slots again (presets and colours) and updates the AMS positions and spools shown above. Use it after changing filaments in OrcaSlicer. It doesn't contact 3DFP.">Reread Orca slots</button>
   <button class="btn ghost" id="loadams" data-tip="Sets OrcaSlicer's filament slots to the spools your 3DFP locations place in this printer (it doesn't read the AMS itself): slot 1 gets the first AMS position, slot 2 the next, and so on (AMS HT and external spools last). Each slot gets that spool's 3DFP preset and colour, replacing the filament it has now. Press twice to confirm.">Fill slots from 3DFP</button>
-  <button class="btn ghost" id="clearlinks" data-tip="Removes every spool you picked for a slot by hand. With auto-link on, each slot then uses the spool 3DFP has in this printer's AMS with the same material and the closest colour. OrcaSlicer's slots and your 3DFP spools don't change. Press twice to confirm.">Reset spool links</button></div></div>
+  <button class="btn ghost" id="clearlinks" data-tip="Removes every spool you picked for a slot by hand. With auto-link on, each slot then uses the spool 3DFP has in this printer's AMS with the same material and the closest colour (then the brand and finish in the preset name). OrcaSlicer's slots and your 3DFP spools don't change. Press twice to confirm.">Reset spool links</button></div></div>
   <div class="card"><div class="label">Last slice</div><div id="slice" class="meta" style="white-space:normal">Slice a plate to see the grams per slot.</div>
   <div id="checks"></div>
   <div class="row" style="margin-top:8px"><button class="btn" id="deduct" disabled>Deduct from 3DFP spools</button>
@@ -919,7 +962,7 @@ a{color:var(--accent);cursor:pointer;text-decoration:none}
   <label class="check"><input type="checkbox" id="s_color"><span><b>Set the slot colour</b> from the filament</span></label>
   <label class="check"><input type="checkbox" id="s_offer"><span><b>Offer to deduct</b> filament from 3DFP spools when a print starts</span></label>
   <label class="check"><input type="checkbox" id="s_auto"><span><b>Deduct without asking</b> when a print starts</span></label>
-  <label class="check"><input type="checkbox" id="s_link"><span><b>Link slots to spools automatically</b><br><span class="meta" style="white-space:normal">A slot with no spool picked in Slots uses the spool 3DFP has in this printer's AMS with the same type and closest colour (keep 3DFP locations current, e.g. with 3DFP AMS Sync: github.com/macdat-git/3dfp-ams-sync).</span></span></label>
+  <label class="check"><input type="checkbox" id="s_link"><span><b>Link slots to spools automatically</b><br><span class="meta" style="white-space:normal">A slot with no spool picked in Slots uses the spool 3DFP has in this printer's AMS with the same type and closest colour, then the brand and finish in the preset name (keep 3DFP locations current, e.g. with 3DFP AMS Sync: github.com/macdat-git/3dfp-ams-sync).</span></span></label>
   <div id="amsbox" style="display:none"><label class="check"><input type="checkbox" id="s_amsadd"><span><b>Add new RFID spools to 3DFP</b><br><span class="meta" style="white-space:normal">For the 3DFP AMS Sync service on this PC: a Bambu RFID spool that isn't in 3DFP yet is added to your spools and placed in its AMS slot.</span></span></label></div>
   <label class="check"><input type="checkbox" id="s_check"><span><b>Check each slice against your spools</b><br><span class="meta" style="white-space:normal">Warns before you print if a slot's spool is short of filament, its type or colour doesn't match the slot, or a slot you linked by hand has a spool 3DFP has somewhere else.</span></span></label>
   <div class="field"><div class="t">Spare filament (g)</div><div class="d">Warn when a spool would have less than this left after the print.</div><input type="number" id="s_margin" min="0" max="1000" step="1"></div>
@@ -1014,7 +1057,7 @@ function renderSlots(){const box=$('slotlist');if(!S.slots.length){box.innerHTML
  const opts=c=>'<option value="">\u2014 '+((S.settings||{}).auto_link?'auto':'no spool')+' \u2014</option>'+SPOOLS.filter(s=>s.remaining_grams>0||s.short_code===c).map(s=>'<option value="'+esc(s.short_code)+'"'+(s.short_code===c?' selected':'')+'>'+esc(s.short_code)+' \u00b7 '+spoolLabel(s)+' ('+esc(s.remaining_grams)+' g)</option>').join('')+
   (c&&!SPOOLS.some(s=>s.short_code===c)?'<option value="'+esc(c)+'" selected>'+esc(c)+'</option>':'');
  box.innerHTML=S.slots.map((s,i)=>{const c=S.slot_spools[String(i+1)]||'',p=pos(i+1);
-  const where=p?'<b'+(p.away?' style="color:var(--warn)" title="This spool isn\'t in this printer on 3DFP: clear the link or pick the loaded spool"':'')+'>'+esc(p.name)+'</b>'+(p.alts&&p.alts.length?' or '+esc(p.alts.join(' / ')):'')+(p.source==='auto'?' <span title="The spool auto-link picks for this slot: same material, closest colour">(auto)</span>':'')+' \u00b7 ':'';
+  const where=p?'<b'+(p.away?' style="color:var(--warn)" title="This spool isn\'t in this printer on 3DFP: clear the link or pick the loaded spool"':'')+'>'+esc(p.name)+'</b>'+(p.alts&&p.alts.length?' or '+esc(p.alts.join(' / ')):'')+(p.source==='auto'?' <span title="The spool auto-link picks for this slot: same material, closest colour, then brand and finish from the preset name">(auto)</span>':'')+' \u00b7 ':'';
   return '<div class="slot">'+sw(s.color)+'<div class="meta" title="'+esc((p?p.name+' \u00b7 ':'')+'Slot '+(i+1)+': '+s.preset)+'">'+where+'Slot '+(i+1)+': '+esc(s.preset)+'</div><span></span><select data-slot="'+(i+1)+'">'+opts(c)+'</select></div>'}).join('');
  box.querySelectorAll('select').forEach(el=>el.onchange=()=>post({type:'map',slot:+el.dataset.slot,code:el.value}));
  const ls=S.last_slice;if(ls&&ls.grams&&ls.grams.length){const L=ls.links||ls.preview||{};$('slice').innerHTML=ls.grams.map((g,i)=>{const l=L[String(i+1)];return slotName(i+1)+': <b>'+g.toFixed(2)+' g</b>'+(l?' \u2192 '+esc(l.code)+(l.source==='auto'?' <span>(auto'+(pos(i+1)?'':', '+esc(l.where))+(l.alts&&l.alts.length?', or '+esc(l.alts.join('/')):'')+')</span>':''):(g>0.005?' \u2192 <span>no spool</span>':''))}).join('<br>')+
@@ -1609,7 +1652,8 @@ if orca is not None:
         def job_spools(self):
             r = self.api().spools() or {}
             self.spools = [{k: sp.get(k) for k in ("short_code", "spool_url", "brand", "material", "material_type", "color",
-                                                   "rgb", "notes", "location", "remaining_grams", "filament_id")}
+                                                   "rgb", "notes", "location", "location_code", "remaining_grams",
+                                                   "filament_id")}
                            for sp in (r.get("data") or [])]
             self.spools.sort(key=lambda sp: (sp.get("brand") or "", sp.get("material") or "", sp.get("color") or ""))
             self.spools_at = time.time()
@@ -1921,13 +1965,16 @@ if orca is not None:
                     ok_lines.append("%s: −%s g, %s g left" % (self._spool_name(code, links),
                                                                    e.get("deducted_grams"), e.get("remaining_grams")))
                     sp = next((x for x in self.spools if x.get("short_code") == code), None)
-                    items.append({"code": code, "name": self._desc(code),
-                                  "grams": float(e.get("deducted_grams") or plan.get(code) or 0),
-                                  "after": e.get("remaining_grams"), "location": (sp or {}).get("location")})
+                    took = e.get("deducted_grams")  # 0 when the spool was already empty: nothing to undo then
+                    took = float(plan.get(code) or 0) if took is None else float(took)
+                    if took:
+                        items.append({"code": code, "name": self._desc(code), "grams": took,
+                                      "after": e.get("remaining_grams"), "location": (sp or {}).get("location"),
+                                      "location_code": (sp or {}).get("location_code")})
                     if sp is not None:
                         sp["remaining_grams"] = e.get("remaining_grams")
                         if "location" in e:
-                            sp["location"] = e.get("location")
+                            sp["location"], sp["location_code"] = e.get("location"), e.get("location_code")
             self.log("deduct (%s): %s" % ("button" if manual else "print start", "; ".join(ok_lines + bad) or "no answer"))
             if items:
                 try:
@@ -1964,7 +2011,7 @@ if orca is not None:
                     if sp.get("short_code") == e.get("short_code"):
                         sp["remaining_grams"] = e.get("remaining_grams", sp.get("remaining_grams"))
                         if "location" in e:
-                            sp["location"] = e.get("location")
+                            sp["location"], sp["location_code"] = e.get("location"), e.get("location_code")
                         elif sent.get(e.get("short_code"), {}).get("location"):
                             sp["location"] = sent[e.get("short_code")]["location"]
             try:
@@ -1989,7 +2036,19 @@ if orca is not None:
             if not items:
                 self.result(False, "Nothing put back", problems)
                 return
-            ok, bad = self._apply_answer(self.api().update(items), {i["short_code"]: i for i in items})
+            r = self.api().update(items) or {}
+            # a place that's taken, full or gone since: 3DFP refused the grams too, so put them back without the place
+            refused = {e.get("short_code") for e in r.get("data") or []
+                       if (e.get("error") or {}).get("code") in ("location_conflict", "invalid_location")}
+            again = [{"short_code": i["short_code"], "remaining_grams": i["remaining_grams"], "location": None}
+                     for i in items if i["short_code"] in refused]
+            if again:
+                r2 = self.api().update(again) or {}
+                r = {"data": [e for e in r.get("data") or [] if e.get("short_code") not in refused] + (r2.get("data") or [])}
+                problems += ["%s: 3DFP couldn't put it back in its old place, so it's on your Shelf" % i["short_code"]
+                             for i in again if not any(e.get("short_code") == i["short_code"] and e.get("error")
+                                                       for e in r2.get("data") or [])]
+            ok, bad = self._apply_answer(r, {i["short_code"]: i for i in items})
             lines = ["%s: %s g" % (self._spool_name(e.get("short_code")), e.get("remaining_grams")) for e in ok]
             if ok:
                 self.add_history({"kind": "undo", "note": "undid %s from %s" % (entry["kind"], entry.get("when", "")),
@@ -2008,12 +2067,12 @@ if orca is not None:
             if sp is None:
                 self.result(False, "Spool %s isn't in the list: press Refresh." % code)
                 return
-            before, where = sp.get("remaining_grams") or 0, sp.get("location")
+            before, where, where_code = sp.get("remaining_grams") or 0, sp.get("location"), sp.get("location_code")
             ok, bad = self._apply_answer(self.api().update([{"short_code": code, "remaining_grams": 0}]), {})
             if ok:
                 self.add_history({"kind": "empty", "source": "Spools tab",
                                   "items": [{"code": code, "name": self._desc(code), "grams": float(before), "after": 0,
-                                             "location": where}]})
+                                             "location": where, "location_code": where_code}]})
                 self.log("marked empty: %s (%s g, was at %s)" % (code, before, where or "Shelf"))
                 self.result(True, "%s marked empty" % self._spool_name(code),
                             ["It had %s g. 3DFP applies your empty-spool setting (it moves to Empty). Undo from History "

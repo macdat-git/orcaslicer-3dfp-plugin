@@ -13,7 +13,7 @@ Connects OrcaSlicer to [3dfilamentprofiles.com](https://3dfilamentprofiles.com) 
 - A 3DFP API key. API access is a **paid, subscription-based add-on** to a 3dfilamentprofiles.com account (some Patreon
   tiers include it). A free 3DFP account has no API access, and the plugin can't do anything without a key.
 
-It was developed and tested on Windows with a Bambu Lab H2C. The printer detection also covers the X1/P1/P2S/A1/A2L/H2/X2D
+It was developed and tested on Windows with a Bambu Lab H2C. The printer detection also covers the X1/P1/P2S/P3C/A1/A2L/H2/H3C/X2D
 families, and other printers get 3DFP's printer-neutral ("ANY") profile.
 
 ## What it does
@@ -49,7 +49,10 @@ Which spool a slot uses:
    that 3DFP has somewhere other than this printer (on a shelf, in the other printer) was swapped out since you picked it:
    if a spool in the printer's AMS matches the slot, auto-link uses that one instead, and the slice check says so.
 2. Otherwise (**Link slots to spools automatically**, on by default), the spool your 3DFP spool list places in the
-   selected printer's AMS. It must have the same filament type, and the closest colour wins. Support filament (such as Bambu Support For PLA/PETG, whose type is PLA) only matches a spool that 3DFP lists as support, and a plain PLA slot never gets a support spool. On a tie, the first AMS
+   selected printer's AMS. It must have the same filament type, and the closest colour wins. Support filament (such as Bambu Support For PLA/PETG, whose type is PLA) only matches a spool that 3DFP lists as support, and a plain PLA slot never gets a support spool. When two spools
+   have the same type and about the same colour, the one whose brand and finish appear in the slot's preset name wins
+   (Bambu PETG Basic goes to the Bambu Lab PETG Basic spool, not a SUNLU PETG High Speed Matte one), much as OrcaSlicer
+   matches filament IDs when it sends the print. On a full tie, the first AMS
    position wins, and the other spool is shown as an alternative. The plugin re-reads your spools when the print starts
    (one more request), so the 3DFP locations need to be current. [3DFP AMS Sync](#3dfp-ams-sync) keeps
    them current, or you can set them on 3DFP by hand. 3DFP locations look like `Printer: H2C, AMS: A-1`, `Printer: H2C, AMS: HT-A-1` or
@@ -91,7 +94,8 @@ spool list plus one per spool.
 **Reread Orca slots** reads OrcaSlicer's filament slots again and updates the positions and spools shown, without contacting 3DFP.
 
 **Undo** puts back what a deduction or **Mark empty** took off. It adds the grams to the spool's weight on 3DFP now, so
-anything deducted since stays deducted. A spool that 3DFP moved to *Empty* goes back to its location from before. If you undo the
+anything deducted since stays deducted. A spool that 3DFP moved to *Empty* goes back to its location from before, or to your Shelf
+if another spool is in that AMS slot by now. If you undo the
 last slice's deduction, you can deduct it again, e.g. after linking the right spool. History is kept in `history.json` in the
 plugin's data folder (the last 300 entries); deductions logged before 1.2.0 are imported from `events.log`, without their locations.
 

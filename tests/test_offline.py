@@ -40,7 +40,7 @@ m = load("plugin_plain")
 # --- printer / nozzle detection
 for name, want in [("Bambu Lab H2C", "H2C"), ("Bambu Lab P2S 0.4 nozzle", "P2S"), ("Bambu Lab X1 Carbon", "X1C"),
                    ("Bambu Lab P1S", "X1C"), ("Bambu Lab A1 mini", "A1M"), ("Bambu Lab A1", "A1"),
-                   ("Bambu Lab H2D Pro", "H2DP"), ("Bambu Lab H2D", "H2D"), ("Voron 2.4 350", "ANY")]:
+                   ("Bambu Lab H2D Pro", "H2DP"), ("Bambu Lab H3C", "H3C"), ("Bambu Lab P3C 0.4 nozzle", "P3C"), ("Bambu Lab H2D", "H2D"), ("Voron 2.4 350", "ANY")]:
     check("printer " + name, m.printer_code(name), want)
 check("nozzle list", m.nozzle_code(["0.4", "0.4"]), "0.4")
 check("nozzle csv", m.nozzle_code("0.6,0.6"), "0.6")
@@ -226,6 +226,29 @@ check("slot position for support", m.slot_positions([sup_slot], sup_spools, H2C,
 check("support linked to a plain PLA spool is flagged", [c["text"] for c in m.slice_checks(
     [1.0], [sup_slot], {"1": {"code": "BK", "source": "manual"}}, sup_spools, H2C, "H2C", 0) if c["kind"] == "type"],
       ["Slot 1 (AMS: B-3) is support filament, spool BK is PLA Basic"])
+# two black PETG spools in one AMS: the preset name's brand and finish pick the spool (the P2S print of 12 Dec 2026)
+P2S = "Bambu Lab P2S 0.4 nozzle"
+p2s = [dict(sp("HM", "PETG", "High Speed Matte", "#000000", "Printer: P2S, AMS: A-1"), brand="SUNLU"),
+       dict(sp("SG", "PLA", "Silk+", "#F4A925", "Printer: P2S, AMS: A-2"), brand="Bambu Lab"),
+       dict(sp("BB", "PETG", "Basic", "#000000", "Printer: P2S, AMS: A-3", 900), brand="Bambu Lab"),
+       dict(sp("SM", "PLA", "Matte", "#000000", "Printer: P2S, AMS: A-4"), brand="SUNLU")]
+p2s_slots = [{"preset": "Bambu PETG Matte @BBL P2S 0.4 nozzle", "color": "#161616", "type": "PETG"},
+             {"preset": "Bambu PLA Silk+ @BBL P2S", "color": "#F4A925", "type": "PLA"},
+             {"preset": "Bambu PETG Basic @BBL P2S 0.4 nozzle", "color": "#000000", "type": "PETG"},
+             {"preset": "SUNLU PLA Matte @System", "color": "#161616", "type": "PLA"}]
+check("name score", (m.name_score(p2s_slots[2], p2s[2]), m.name_score(p2s_slots[2], p2s[0]), m.name_score(p2s_slots[0], p2s[0])),
+      (2, 0, 1))
+links, unmatched = m.link_slots(p2s_slots, [0, 0, 212.77, 0], p2s, P2S)
+check("PETG Basic preset gets the Bambu PETG Basic spool, not AMS order", (links["3"]["code"], links["3"]["where"], links["3"]["alts"]),
+      ("BB", "P2S A-3", []))
+links, unmatched = m.link_slots(p2s_slots, [5.0, 1.0, 212.77, 3.0], p2s, P2S)
+check("each black slot gets its own spool", {k: v["code"] for k, v in links.items()}, {"1": "HM", "2": "SG", "3": "BB", "4": "SM"})
+check("slot positions follow", {k: v["name"] for k, v in m.slot_positions(p2s_slots, p2s, P2S, "P2S").items()},
+      {"1": "AMS: A-1", "2": "AMS: A-2", "3": "AMS: A-3", "4": "AMS: A-4"})
+check("colour still beats the name",
+      m.link_slots([{"preset": "Bambu PETG Basic @BBL P2S", "color": "#FCE300", "type": "PETG"}], [1.0],
+                   [dict(sp("BK", "PETG", "Basic", "#000000", "Printer: P2S, AMS: A-1"), brand="Bambu Lab"),
+                    dict(sp("YL", "PETG", "Basic", "#F4F76E", "Printer: P2S, AMS: A-2"), brand="SUNLU")], P2S)[0]["1"]["code"], "YL")
 # a hand link to a spool 3DFP has on a shelf (swapped out) gives way to the matching AMS spool
 links, unmatched = m.link_slots(slots, [0, 7.0], spools, H2C, manual={"2": "S9"})
 check("stale hand link replaced by the AMS spool", (links["2"]["code"], links["2"]["source"], links["2"].get("replaced")),
@@ -301,6 +324,18 @@ entry = {"items": [{"code": "K2", "grams": 12.3}, {"code": "E0", "grams": 30.0, 
 items, probs = m.undo_items(entry, {"K2": {"remaining_grams": 480}, "E0": {"remaining_grams": 0, "location": "Empty"}})
 check("undo adds to today's weight", items[0], {"short_code": "K2", "remaining_grams": 492})
 check("undo of an emptied spool puts it back", items[1], {"short_code": "E0", "remaining_grams": 30, "location": "Printer: H2C, AMS: A-4"})
+one = lambda loc, code=None: {"items": [{"code": "E0", "grams": 30.0, "location": loc, "location_code": code}]}
+gone = {"remaining_grams": 0, "location": "Empty", "location_code": None}
+check("undo to Shelf clears the location (Shelf isn't a name 3DFP takes)", m.undo_items(one("Shelf"), {"E0": gone}),
+      ([{"short_code": "E0", "remaining_grams": 30, "location": None}], []))
+check("undo uses the location code", m.undo_items(one("Shelf: A", "q43"), {"E0": gone})[0],
+      [{"short_code": "E0", "remaining_grams": 30, "location_code": "q43"}])
+check("undo when the slot holds another spool", m.undo_items(one("Printer: H2C, AMS: C-2"), {
+    "E0": gone, "N1": {"remaining_grams": 930, "location": "Printer: H2C, AMS: C-2"}}),
+      ([{"short_code": "E0", "remaining_grams": 30, "location": None}], ["E0: N1 is in AMS: C-2 now, so it's back on your Shelf"]))
+check("undo to a shared shelf keeps it", m.undo_items(one("Shelf: A"), {
+    "E0": gone, "N1": {"remaining_grams": 930, "location": "Shelf: A"}})[0][0]["location"], "Shelf: A")
+check("undo skips spools nothing was taken from", m.undo_items({"items": [{"code": "E0", "grams": 0}]}, {"E0": gone}), ([], []))
 check("undo names missing spools", probs, ["NOPE: no longer in your 3DFP spools"])
 
 # --- embedded logo: a 64x64 PNG, and the panel HTML has the slot it goes into
@@ -425,6 +460,41 @@ check("no double undo", notes[-1][1:3], (False, "That was already undone."))
 cap.job_empty("G4")
 check("mark empty sends 0 g", api.sent[-1], ("update", [{"short_code": "G4", "remaining_grams": 0}]))
 check("mark empty can be undone", cap.history()[-1]["items"][0]["grams"], 500.0)
+
+# a spool that was already empty isn't recorded, so an undo can't add grams that were never taken off
+cap.last_slice = {"grams": [10.0, 2.5], "slots": slots[:2], "printer_name": H2C, "printer_code": "H2C", "deducted": False}
+cap.resolve_links(refresh=False)
+api.deduct = lambda used: {"data": [{"short_code": c, "deducted_grams": 0 if c == "K2" else g, "remaining_grams": 0}
+                                    for c, g in used.items()]}
+cap.job_deduct(manual=True)
+check("0 g deducted isn't recorded", [i["code"] for i in cap.history()[-1]["items"]], ["Y1"])
+# undo when 3DFP refuses the old place: the grams still go back
+answers = [{"data": [{"short_code": "Y1", "error": {"code": "location_conflict", "message": "taken"}}]},
+           {"data": [{"short_code": "Y1", "remaining_grams": 3, "location": "Shelf", "location_code": None}]}]
+api.update = lambda items: (api.sent.append(("update", list(items))), answers.pop(0))[1]
+cap.job_undo(cap.history()[-1]["id"])
+check("undo retried without the place", (api.sent[-1][1][0]["location"], len(answers)), (None, 0))
+check("undo succeeded and says where it went", (notes[-1][1], "on your Shelf" in " ".join(notes[-1][3])), (True, True))
+check("undone entry marked", cap.history()[-2].get("undone"), True)
+cap.spools = [dict(s) for s in spools]
+
+# 429: sixty requests a minute isn't the monthly quota
+import email.message, io, urllib.error, urllib.request
+def http_429(retry):
+    h = email.message.Message()
+    if retry:
+        h["Retry-After"] = retry
+    def opener(*a, **k):
+        raise urllib.error.HTTPError("u", 429, "x", h, io.BytesIO(b'{"error":{"code":"rate_limited","message":"m"}}'))
+    real, urllib.request.urlopen = urllib.request.urlopen, opener
+    try:
+        m.Client("k").spools()
+    except m.ApiError as e:
+        return e.friendly()
+    finally:
+        urllib.request.urlopen = real
+check("429 per minute", http_429("20"), "Too many 3DFP requests in one minute. Try again in 20 seconds.")
+check("429 monthly quota", http_429(None).startswith("Monthly 3DFP API quota used up"), True)
 
 # Load my AMS with the profile step stubbed: spools in AMS order, manual links cleared (auto-link finds them)
 used = []

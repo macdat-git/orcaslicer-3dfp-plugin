@@ -3,6 +3,32 @@
 The 3DFP API that this plugin uses is a paid, subscription-based add-on to a 3dfilamentprofiles.com account
 (also included in some Patreon tiers). Without an API key the plugin can't do anything.
 
+## 1.2.6 (2026-12-22)
+
+**Undo works after a spool ran out.** When a print emptied a spool, 3DFP moved it to *Empty*, and Undo tried to put it back
+in its old place. If another spool was in that AMS slot by then, 3DFP refused the whole update and the grams weren't put
+back either. Now the grams always go back; when the old place is taken, the spool goes to your Shelf and Undo says so.
+Undo also works for spools that were on *Shelf*, which is how 3DFP shows a spool without a saved location.
+
+**Undo can't add too much.** If a spool was already empty, 3DFP deducts 0 g. The history recorded the full amount, so an
+undo would have added grams that were never taken off.
+
+**The right message for too many requests.** 3DFP also allows at most 60 requests a minute. Going over that was reported as
+the monthly quota being used up; now it says how long to wait.
+
+**New printers.** Profiles for the Bambu Lab P3C and H3C.
+
+**Location codes.** Undo uses 3DFP's new location codes, so it still works after you rename a location.
+
+## 1.2.5 (2026-12-12)
+
+**The right spool when two look alike.** With two spools of the same type and colour in one AMS (say, black SUNLU
+PETG High Speed Matte in A-1 and black Bambu Lab PETG Basic in A-3), auto-link took the first AMS position, while
+OrcaSlicer printed from the one whose filament matches the slot's preset. So a print with Bambu PETG Basic was deducted
+from the SUNLU spool. Now, among spools of about the same colour, the one whose brand and finish appear in the slot's
+preset name wins; the AMS position only decides a full tie. Colour still comes first: a yellow slot never gets a black
+spool because the brand matches.
+
 ## 1.2.4 (2026-12-11)
 
 **Support filament finds its spool.** Support filament such as Bambu Support For PLA/PETG has filament type PLA, so
