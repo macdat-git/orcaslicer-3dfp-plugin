@@ -35,7 +35,8 @@ A **3DFP** panel docks on the right of the Prepare/Preview tabs:
    type when your printer has one (`Bambu PLA Basic @BBL H2C`), otherwise on the Generic preset 3DFP names. These presets are in
    OrcaSlicer's filament list under *Bundle presets*, one set per printer, in
    `%APPDATA%\OrcaSlicer\user\<id>\_local\3dfp_<printer>\`. Two spools of the same filament share a preset unless you calibrated
-   them differently; then the second one has its spool code in the name.
+   them differently; then the second one has its spool code in the name. Bambu Lab names start with an invisible character,
+   because OrcaSlicer would otherwise draw its logo in place of "Bambu".
    If OrcaSlicer doesn't accept them, the slot gets the closest preset of the same brand with the 3DFP values as an unsaved edit.
 3. Also writes it as a user preset (`%APPDATA%\OrcaSlicer\user\<id>\filament\<name>.json`), which shows up in the filament list
    **after OrcaSlicer restarts**. If a file with that name already exists, the old one is backed up to the plugin's data folder first.

@@ -171,7 +171,17 @@ bp = m.bundle_preset(raw, "SUNLU PETG Grey", "Generic PETG @BBL H2C", "My H2C")
 check("bundle preset", [bp.get(k) for k in ("name", "inherits", "from", "type", "filament_settings_id", "compatible_printers", "filament_is_support")],
       ["SUNLU PETG Grey", "Generic PETG @BBL H2C", "User", None, ["SUNLU PETG Grey"], ["My H2C"], None])
 check("support filament marked", m.bundle_preset(raw, "S", "G", "P", support=True)["filament_is_support"], ["1"])
-check("colour left out when turned off", "default_filament_colour" in m.bundle_preset(raw, "S", "G", "P", colour=False), False)
+check("no colour, or a second block shows", "default_filament_colour" in m.bundle_preset(raw, "S", "G", "P"), False)
+check("1.3.1's colour doesn't make it another preset", m.name_presets([("N", "C2", bp)], {"N": dict(bp, default_filament_colour=["#63666A"])}, {"N"})[0], ["N"])
+check("Bambu is kept from becoming the logo", m.bundle_name("Bambu Lab PLA Basic Red"), "\u200bBambu Lab PLA Basic Red")
+check("other brands as they are", m.bundle_name("SUNLU PETG Grey"), "SUNLU PETG Grey")
+check("the invisible character isn't shown", m.bare_preset("_local/3dfp_x/\u200bBambu Lab PLA Basic Red"), "Bambu Lab PLA Basic Red")
+check("and stays in the file name", m.preset_file_name(m.bundle_name("Bambu Lab PLA")), "\u200bBambu Lab PLA.json")
+check("user folder from a user preset", m.preset_user_dir(os.path.join("d", "user", "id1", "filament", "x.json")), os.path.join("d", "user", "id1"))
+check("user folder from a bundle preset", m.preset_user_dir(os.path.join("d", "user", "id1", "_local", "b1", "filament", "x.json")), os.path.join("d", "user", "id1"))
+check("no user folder from a system preset", m.preset_user_dir(os.path.join("d", "system", "BBL", "filament", "x.json")), None)
+check("old logo names", m.logo_names(["Bambu A", "\u200bBambu A", "Bambu B", "Bambu C", "\u200bBambu C", "SUNLU D"], {"Bambu C"}), ["Bambu A"])
+check("auto-link by name still works", m.own_preset({"preset": m.bare_preset(m.bundle_name("Bambu Lab PLA Basic Red"))}, BAMBU), 1)
 A, A2, B = dict(bp), dict(bp, filament_notes=["n2"]), dict(bp, nozzle_temperature=["240"])
 check("spools of one filament share a preset", m.name_presets([("N", "C1", A), ("N", "C2", A2)], {}, set())[0], ["N", "N"])
 check("unless calibrated differently", m.name_presets([("N", "C1", A), ("N", "C2", B)], {}, set())[0], ["N", "N (C2)"])
@@ -185,6 +195,11 @@ with tempfile.TemporaryDirectory() as td:
     check("bundle updated", sorted((n, d["nozzle_temperature"][0]) for n, d in m.read_bundle(td, "b1").items()), [("N", "240"), ("O", "250")])
     undo()
     check("bundle put back", [(n, d["nozzle_temperature"][0]) for n, d in m.read_bundle(td, "b1").items()], [("N", "250")])
+    undo = m.write_bundle(td, "b1", {"O": A}, remove=["N"])
+    check("preset removed", (m.bundle_names(td, "b1"), json.load(open(os.path.join(td, "_local", "b1", "bundle_metadata.json"),
+          encoding="utf-8"))["filament_presets"]), (["O"], ["O"]))
+    undo()
+    check("removal undone", m.bundle_names(td, "b1"), ["N"])
 check("first hex of multicolour", m.first_hex("#88bfff,#DA63C4"), "#88BFFF")
 check("first hex none", m.first_hex(None), None)
 
@@ -651,13 +666,14 @@ cap.set_setting("save_preset", False)
 cap.set_setting("slot_spools", {"1": "OLD", "4": "OLD4"})
 cap.job_load_ams(fill_st)
 pre = "_local/%s/" % mo.bundle_id(H2C)
-check("fill: real names in AMS order", selected, [(1, pre + "Bambu Lab PETG Basic Yellow"), (2, pre + "SUNLU PETG High Speed Matte Grey"),
+check("fill: real names in AMS order", selected, [(1, pre + "\u200bBambu Lab PETG Basic Yellow"), (2, pre + "SUNLU PETG High Speed Matte Grey"),
                                                   (3, pre + "SUNLU PLA Meta Chocolate")])
 check("fill: presets loaded once, nothing left as an unsaved edit", (len(reloads), staged), (1, []))
-check("fill: built on the brand's preset, else 3DFP's base", sorted((n, d["inherits"]) for n, d in mo.read_bundle(udir, mo.bundle_id(H2C)).items()),
+check("fill: built on the brand's preset, else 3DFP's base", sorted((mo.bare_preset(n), d["inherits"]) for n, d in mo.read_bundle(udir, mo.bundle_id(H2C)).items()),
       [("Bambu Lab PETG Basic Yellow", "Bambu PETG Basic @BBL H2C 0.4 nozzle"), ("SUNLU PETG High Speed Matte Grey", "Generic PETG @BBL H2C 0.4 nozzle"),
        ("SUNLU PLA Meta Chocolate", "Generic PLA @BBL H2C 0.4 nozzle")])
 check("fill: clears manual links it replaced", cap.settings()["slot_spools"], {"4": "OLD4"})
+check("fill: result has no invisible character", "\u200b" in " ".join(notes[-1][3]), False)
 check("fill: result names the filaments", notes[-1][3][1], "Slot 2: AMS: A-2, SUNLU PETG High Speed Matte Grey (K2)")
 selected.clear()
 bad["code"] = "K2"
@@ -696,6 +712,24 @@ twins = [dict(cap.spools[1], short_code=c, location="Printer: H2C, AMS: A-%d" % 
 check("auto-link: the code in the name picks the twin", m.link_slots([{"preset": "SUNLU PETG High Speed Matte Grey (T2)", "color": "#112233",
       "type": "PETG"}], [5.0], twins, H2C, "H2C")[0]["1"]["code"], "T2")
 host_state = cap.host_state
+# 1.3.1's presets with the logo go once no slot has them; when OrcaSlicer refuses, they stay
+bid, old = mo.bundle_id(H2C), {"name": "Bambu Lab PETG Basic Yellow"}
+def bundle_now():
+    return "Bambu Lab PETG Basic Yellow" in mo.bundle_names(udir, bid)
+mo.write_bundle(udir, bid, {"Bambu Lab PETG Basic Yellow": old})
+cap.host_state = lambda: {"slots": [{"id": pre + "Bambu Lab PETG Basic Yellow", "color": ""}]}
+cap.tidy_bundle(fill_st)
+check("old preset still in a slot is kept", bundle_now(), True)
+cap.host_state = lambda: {"slots": []}
+cap.tidy_bundle(fill_st)
+check("old preset kept when the slots can't be read", bundle_now(), True)
+cap.host_state = lambda: {"slots": [{"id": pre + "\u200bBambu Lab PETG Basic Yellow", "color": ""}]}
+orca.host.preset.bundles = types.SimpleNamespace(reload_local=refuse)
+cap.tidy_bundle(fill_st)
+check("old preset put back when OrcaSlicer refuses", bundle_now(), True)
+orca.host.preset.bundles = bundles
+cap.tidy_bundle(fill_st)
+check("old preset removed", (bundle_now(), mo.bundle_name("Bambu Lab PETG Basic Yellow") in mo.bundle_names(udir, bid)), (False, True))
 cap.host_state = lambda: {"slots": [{"color": "#112233"}, {"color": "#F4EE2A"}, {"color": "#112233"}]}
 cap.job_load_ams(fill_st)
 check("fill: says which colours to change", [x for x in notes[-1][3] if "old colours" in x][0].endswith(": slot 2 #112233."), True)

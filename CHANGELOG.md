@@ -3,6 +3,20 @@
 The 3DFP API that this plugin uses is a paid, subscription-based add-on to a 3dfilamentprofiles.com account
 (also included in some Patreon tiers). Without an API key the plugin can't do anything.
 
+## 1.3.2 (2026-12-23)
+
+**"Bambu Lab" in full.** OrcaSlicer draws its Bambu logo in place of the word "Bambu" at the start of a slot's filament name, so
+*Bambu Lab PLA Basic Red* showed as the logo and *Lab PLA Basic Red*. The plugin's presets now keep the whole name.
+
+**No second colour block.** The presets no longer carry a colour, so a slot only shows its own colour, on the number. The setting
+*Use the filament's colour* is gone, because it has nothing left to do.
+
+Press *Fill slots from 3DFP* once to replace the presets from 1.3.1. The old Bambu Lab ones are removed from OrcaSlicer's list
+when no slot uses them.
+
+Also fixed: without any saved user preset and not signed in to Orca Cloud, the plugin could write its presets to a different user
+folder than the one OrcaSlicer reads.
+
 ## 1.3.1 (2026-12-23)
 
 **Slots show the real filament.** *Fill slots from 3DFP* and *Use in slot* set every slot to a Generic preset, because 3DFP
