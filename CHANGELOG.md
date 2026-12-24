@@ -3,6 +3,20 @@
 The 3DFP API that this plugin uses is a paid, subscription-based add-on to a 3dfilamentprofiles.com account
 (also included in some Patreon tiers). Without an API key the plugin can't do anything.
 
+## 1.3.1 (2026-12-23)
+
+**Slots show the real filament.** *Fill slots from 3DFP* and *Use in slot* set every slot to a Generic preset, because 3DFP
+bases all its presets on Generic ones. Now each slot gets a preset with the filament's own brand, type and colour in its name,
+such as *Bambu Lab PLA Basic Red* or *SUNLU PETG High Speed Matte Grey*. It builds on OrcaSlicer's preset for that filament when
+your printer has one, and is ready at once, without a restart.
+
+**3DFP's settings stay in every slot.** They were unsaved edits, and OrcaSlicer could drop them when the next slot was
+filled. They are now part of the slot's preset.
+
+**Spool links follow the preset's name.** A slot filled by the plugin is linked to the spool it was filled from, also when the
+slot's colour is different. OrcaSlicer 2.5.4 doesn't let a plugin change slot colours, so the result of *Fill slots from 3DFP*
+lists the ones you need to change.
+
 ## 1.3.0 (2026-12-23)
 
 **A spool that runs out during a print.** When you replace it with another one (or AMS auto-refill switches to a backup), the

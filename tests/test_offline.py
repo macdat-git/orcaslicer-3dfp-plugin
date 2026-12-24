@@ -144,6 +144,47 @@ check("base closest variant", m.pick_base("Bambu PLA Silk+ @BBL H2C", "PLA", cat
 check("base generic fallback", m.pick_base("Bambu PLA Matte @BBL H2C", "PLA", cat), "Generic PLA @BBL H2C")
 check("base by type", m.pick_base(None, "petg", cat), "Generic PETG @BBL H2C")
 check("base none", m.pick_base(None, "PC", cat), None)
+
+# --- the filament's own preset: its name, what it builds on, and the bundle's files
+BAMBU = {"short_code": "BB1", "brand": "Bambu Lab", "material": "PLA", "material_type": "Basic", "color": "Red (10200)", "rgb": "#C12E1F"}
+MATTE = {"short_code": "SM1", "brand": "SUNLU", "material": "PETG", "material_type": "High Speed Matte", "color": "Grey", "rgb": "#63666A"}
+check("name of a Bambu spool", m.label_name(BAMBU), "Bambu Lab PLA Basic Red")
+check("name of a SUNLU spool", m.label_name(MATTE), "SUNLU PETG High Speed Matte Grey")
+check("name of a catalog filament", m.label_name({"brand_name": "SUNLU", "material": "PLA", "material_type": None, "color": "Black"}), "SUNLU PLA Black")
+check("name from 3DFP's preset", m.label_name({}, "Bambu Lab PLA Red (10200) (3DFP BB1) @H2C"), "Bambu Lab PLA Red")
+check("name is a file name", m.label_name(dict(MATTE, color="A/B @x")), "SUNLU PETG High Speed Matte A_B x")
+check("bundle prefix hidden", m.bare_preset("_local/3dfp_x/SUNLU PETG Grey"), "SUNLU PETG Grey")
+check("other names untouched", m.bare_preset("Bambu PLA/PETG @BBL H2C"), "Bambu PLA/PETG @BBL H2C")
+check("bundle per printer", m.bundle_id("Bambu Lab H2C 0.4 nozzle"), "3dfp_bambu_lab_h2c_0_4_nozzle")
+GEN = "Generic PLA @BBL H2C 0.4 nozzle"
+check("builds on the brand's own preset", m.pick_parent(GEN, BAMBU, "PLA", cat), "Bambu PLA Basic @BBL H2C")
+check("another type of the brand isn't used", m.pick_parent(GEN, dict(BAMBU, material_type="Basic+"), "PLA", cat), "Generic PLA @BBL H2C")
+check("else on 3DFP's base", m.pick_parent("Generic PETG @BBL H2C 0.4 nozzle", MATTE, "PETG", cat), "Generic PETG @BBL H2C")
+check("not on the all-printers library", m.pick_parent("Generic PETG @BBL H2C", dict(MATTE, material_type=""), "PETG",
+      dict(cat, **{"SUNLU PETG @System": {"type": "PETG", "system": True}})), "Generic PETG @BBL H2C")
+check("closest preset of the brand", m.pick_named("Generic PETG @BBL H2C", MATTE, "PETG",
+      dict(cat, **{"SUNLU PETG @System": {"type": "PETG", "system": True}})), "SUNLU PETG @System")
+check("closest preset: no such brand", m.pick_named("Generic PETG @BBL H2C 0.4 nozzle", MATTE, "PETG", cat), "Generic PETG @BBL H2C")
+raw = {"type": "filament", "name": "x (3DFP SM1) @H2C", "inherits": GEN, "version": "1.8.0.0", "nozzle_temperature": ["250"],
+       "filament_notes": ["n1"], "default_filament_colour": ["#63666A"]}
+bp = m.bundle_preset(raw, "SUNLU PETG Grey", "Generic PETG @BBL H2C", "My H2C")
+check("bundle preset", [bp.get(k) for k in ("name", "inherits", "from", "type", "filament_settings_id", "compatible_printers", "filament_is_support")],
+      ["SUNLU PETG Grey", "Generic PETG @BBL H2C", "User", None, ["SUNLU PETG Grey"], ["My H2C"], None])
+check("support filament marked", m.bundle_preset(raw, "S", "G", "P", support=True)["filament_is_support"], ["1"])
+check("colour left out when turned off", "default_filament_colour" in m.bundle_preset(raw, "S", "G", "P", colour=False), False)
+A, A2, B = dict(bp), dict(bp, filament_notes=["n2"]), dict(bp, nozzle_temperature=["240"])
+check("spools of one filament share a preset", m.name_presets([("N", "C1", A), ("N", "C2", A2)], {}, set())[0], ["N", "N"])
+check("unless calibrated differently", m.name_presets([("N", "C1", A), ("N", "C2", B)], {}, set())[0], ["N", "N (C2)"])
+check("a preset in another slot isn't changed", m.name_presets([("N", "C2", B)], {"N": A}, {"N"})[0], ["N (C2)"])
+check("an unused one is updated", m.name_presets([("N", "C2", B)], {"N": A}, set())[0], ["N"])
+with tempfile.TemporaryDirectory() as td:
+    m.write_bundle(td, "b1", {"N": A})
+    meta = json.load(open(os.path.join(td, "_local", "b1", "bundle_metadata.json"), encoding="utf-8"))
+    check("bundle metadata", (meta["id"], meta["filament_presets"]), ("b1", ["N"]))
+    undo = m.write_bundle(td, "b1", {"N": B, "O": A})
+    check("bundle updated", sorted((n, d["nozzle_temperature"][0]) for n, d in m.read_bundle(td, "b1").items()), [("N", "240"), ("O", "250")])
+    undo()
+    check("bundle put back", [(n, d["nozzle_temperature"][0]) for n, d in m.read_bundle(td, "b1").items()], [("N", "250")])
 check("first hex of multicolour", m.first_hex("#88bfff,#DA63C4"), "#88BFFF")
 check("first hex none", m.first_hex(None), None)
 
@@ -570,14 +611,102 @@ def http_429(retry):
 check("429 per minute", http_429("20"), "Too many 3DFP requests in one minute. Try again in 20 seconds.")
 check("429 monthly quota", http_429(None).startswith("Monthly 3DFP API quota used up"), True)
 
-# Load my AMS with the profile step stubbed: spools in AMS order, manual links cleared (auto-link finds them)
-used = []
-cap.use_profile = lambda action, kind, ident, slot, st, s, remember=True: (used.append((slot, ident, remember)) or (True, ident, ["x"], []))
+# Fill slots from 3DFP: every slot gets a preset with its spool's own name, loaded into OrcaSlicer once
+class ProfileApi(StubApi):
+    def spool_profile(self, code, printer="ANY", nozzle="0.4", pressure_advance=False):
+        s = next(x for x in cap.spools if x["short_code"] == code)
+        if code == bad.get("code"):
+            raise mo.ApiError(500, "server", "3DFP is down")
+        base = "Generic %s @BBL H2C 0.4 nozzle" % s["material"]  # 3DFP bases every preset on a Generic one
+        return {"inherits": base, "preset": {"type": "filament", "name": "%s (3DFP %s) @H2C" % (s["material"], code), "inherits": base,
+                "version": "1.8.0.0", "filament_type": [s["material"]], "nozzle_temperature": ["230"], "filament_notes": [code]}}
+
+
+class StubTx:
+    def set(self, k, v):
+        staged.append((k, v))
+
+    def commit(self):
+        return types.SimpleNamespace(keys=[])
+
+
+bad, selected, staged, reloads = {}, [], [], []
+bundles = types.SimpleNamespace(reload_local=lambda bid: reloads.append(bid))
+orca.host.preset = types.SimpleNamespace(bundles=bundles, filament=types.SimpleNamespace(
+    begin_update=lambda slot, preset_name="": (selected.append((slot, preset_name)), StubTx())[1], update=lambda *a: None))
+orca.host.preset_bundle = lambda: None
+udir = tempfile.mkdtemp()
+api = cap.client = ProfileApi()
+cap.api = lambda: api
+h2c = {"Generic %s @BBL H2C 0.4 nozzle" % x: {"type": x, "system": True} for x in ("PLA", "PETG")}
+h2c["Bambu PETG Basic @BBL H2C 0.4 nozzle"] = {"type": "PETG", "system": True}
+h2c["SUNLU PETG @System"] = {"type": "PETG", "system": True}
+here = [("Y1", "Bambu Lab", "PETG", "Basic", "Yellow (30402)"), ("K2", "SUNLU", "PETG", "High Speed Matte", "Grey"),
+        ("K3", "SUNLU", "PLA", "Meta", "Chocolate")]
+cap.spools = [{"short_code": c, "brand": br, "material": ma, "material_type": ty, "color": co, "rgb": "#112233", "remaining_grams": 500,
+               "location": "Printer: H2C, AMS: A-%d" % n} for n, (c, br, ma, ty, co) in enumerate(here, 1)]
+fill_st = {"slots": [dict(s, id=s["preset"]) for s in slots[:3]], "printer_name": H2C, "printer_code": "H2C", "nozzle": "0.4", "catalog": h2c,
+           "parents": h2c, "all_filaments": list(h2c), "user_dir": udir, "app_version": "2.5.4"}
+cap.set_setting("save_preset", False)
 cap.set_setting("slot_spools", {"1": "OLD", "4": "OLD4"})
-cap.job_load_ams({"slots": slots[:3], "printer_name": H2C, "printer_code": "H2C"})
-check("load AMS applies in order", used, [(1, "Y1", False), (2, "K2", False), (3, "K3", False)])
-check("load AMS clears manual links it replaced", cap.settings()["slot_spools"], {"4": "OLD4"})
-check("load AMS tells how many slots to add", "add 4 filaments" in " ".join(notes[-1][3]), True)
+cap.job_load_ams(fill_st)
+pre = "_local/%s/" % mo.bundle_id(H2C)
+check("fill: real names in AMS order", selected, [(1, pre + "Bambu Lab PETG Basic Yellow"), (2, pre + "SUNLU PETG High Speed Matte Grey"),
+                                                  (3, pre + "SUNLU PLA Meta Chocolate")])
+check("fill: presets loaded once, nothing left as an unsaved edit", (len(reloads), staged), (1, []))
+check("fill: built on the brand's preset, else 3DFP's base", sorted((n, d["inherits"]) for n, d in mo.read_bundle(udir, mo.bundle_id(H2C)).items()),
+      [("Bambu Lab PETG Basic Yellow", "Bambu PETG Basic @BBL H2C 0.4 nozzle"), ("SUNLU PETG High Speed Matte Grey", "Generic PETG @BBL H2C 0.4 nozzle"),
+       ("SUNLU PLA Meta Chocolate", "Generic PLA @BBL H2C 0.4 nozzle")])
+check("fill: clears manual links it replaced", cap.settings()["slot_spools"], {"4": "OLD4"})
+check("fill: result names the filaments", notes[-1][3][1], "Slot 2: AMS: A-2, SUNLU PETG High Speed Matte Grey (K2)")
+selected.clear()
+bad["code"] = "K2"
+cap.job_load_ams(dict(fill_st, slots=fill_st["slots"][:2]))
+check("fill: one spool fails, the others are placed", ([x[0] for x in selected], notes[-1][1], "3DFP is down" in notes[-1][3][1]), ([1], False, True))
+check("fill: tells how many slots to add", "add 1 filament" in " ".join(notes[-1][3]), True)
+bad.clear()
+# OrcaSlicer refuses the bundle, or has none: the closest preset of the brand, with 3DFP's values as an edit
+before = sorted(mo.read_bundle(udir, mo.bundle_id(H2C)))
+def refuse(bid):
+    raise RuntimeError("Local bundle contains an invalid preset")
+for what, preset_api in (("refused", types.SimpleNamespace(reload_local=refuse)), ("missing", None)):
+    selected.clear()
+    staged.clear()
+    orca.host.preset.bundles = preset_api
+    cap.job_load_ams(dict(fill_st, slots=fill_st["slots"][:3]))
+    check("bundle %s: closest preset" % what, selected, [(1, "Bambu PETG Basic @BBL H2C 0.4 nozzle"), (2, "SUNLU PETG @System"),
+                                                         (3, "Generic PLA @BBL H2C 0.4 nozzle")])
+    check("bundle %s: 3DFP's values applied" % what, ("nozzle_temperature", "230") in staged, True)
+    check("bundle %s: files as before" % what, sorted(mo.read_bundle(udir, mo.bundle_id(H2C))), before)
+orca.host.preset.bundles = bundles
+# Use in slot goes the same way, and links the slot to the spool
+selected.clear()
+ok, title, _ln, _more = cap.use_profile("use", "spool", "K2", 3, fill_st, cap.settings())
+check("use in slot: real name", (ok, title, selected), (True, "SUNLU PETG High Speed Matte Grey", [(3, pre + "SUNLU PETG High Speed Matte Grey")]))
+check("use in slot: linked", cap.settings()["slot_spools"].get("3"), "K2")
+check("auto-link reads the new name", m.name_score({"preset": title, "type": "PETG"}, cap.spools[1]), 4)
+# the slot colours are still the old ones: the preset's name decides, not the colour
+red = [dict(cap.spools[1], short_code="R9", brand="Bambu Lab", material_type="Basic", color="Red (30200)", rgb="#C12E1F",
+            location="Printer: H2C, AMS: A-4")] + cap.spools
+check("auto-link: own preset beats colour", m.link_slots([{"preset": "SUNLU PETG High Speed Matte Grey", "color": "#C12E1F", "type": "PETG"}],
+      [5.0], red, H2C, "H2C")[0]["1"]["code"], "K2")
+check("auto-link: other presets still go by colour", m.link_slots([{"preset": "Generic PETG @BBL H2C", "color": "#C12E1F", "type": "PETG"}],
+      [5.0], red, H2C, "H2C")[0]["1"]["code"], "R9")
+twins = [dict(cap.spools[1], short_code=c, location="Printer: H2C, AMS: A-%d" % n) for n, c in enumerate(("T1", "T2"), 1)]
+check("auto-link: the code in the name picks the twin", m.link_slots([{"preset": "SUNLU PETG High Speed Matte Grey (T2)", "color": "#112233",
+      "type": "PETG"}], [5.0], twins, H2C, "H2C")[0]["1"]["code"], "T2")
+host_state = cap.host_state
+cap.host_state = lambda: {"slots": [{"color": "#112233"}, {"color": "#F4EE2A"}, {"color": "#112233"}]}
+cap.job_load_ams(fill_st)
+check("fill: says which colours to change", [x for x in notes[-1][3] if "old colours" in x][0].endswith(": slot 2 #112233."), True)
+cap.host_state = host_state
+# reading OrcaSlicer's presets: hidden ones can be a parent but not a choice, and slots show the name without the bundle
+def fake_preset(name, visible, ok=True):
+    return types.SimpleNamespace(name=name, is_visible=visible, is_compatible=ok, is_system=True, is_user=False, config_value=lambda k: ["PLA"])
+coll = [fake_preset("P1", True), fake_preset("P2", False), fake_preset("P3", True, False)]
+got = cap._catalog(types.SimpleNamespace(filaments=types.SimpleNamespace(size=lambda: 3, preset=lambda i: coll[i])))
+check("catalog and parents", (sorted(got[0]), sorted(got[1])), (["P1"], ["P1", "P2"]))
+cap.spools = [dict(s) for s in spools]
 
 # slice check runs from the cached list and notifies
 cap.spools_at = time.time()

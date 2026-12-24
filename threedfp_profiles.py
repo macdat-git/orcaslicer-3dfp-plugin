@@ -6,7 +6,7 @@
 # name = "3D Filament Profiles"
 # description = "Connects OrcaSlicer to 3dfilamentprofiles.com: search the filament catalog or your own spools, pull a ready-made OrcaSlicer filament preset (your calibrated values for your spools), apply it to a filament slot and save it as a user preset, or fill every slot from the spools your 3DFP locations place in your printer's AMS. Labels each slot with its AMS position as 3DFP names it (AMS: A-2) and links it to the spool loaded there, support filament included; an old hand link to a spool that has left the printer gives way to the one in the AMS. Checks each slice for spools that are short of filament or don't match the slot, deducts what a print used from your 3DFP spools, and keeps a history with undo. With the companion service 3DFP AMS Sync, a spool that runs out during a print is followed: the rest is deducted from its replacement. Also: low stock filter, totals per material, mark a spool empty, help on hover for the Slots buttons, and the panel opens when OrcaSlicer starts. Needs a 3DFP API key: API access is a paid, subscription-based add-on to a 3dfilamentprofiles.com account (also included in some Patreon tiers)."
 # author = "Andy Mackey"
-# version = "1.3.0"
+# version = "1.3.1"
 # ///
 """OrcaSlicer 2.5 plugin for the 3D Filament Profiles API (https://3dfilamentprofiles.com/docs/api).
 
@@ -14,9 +14,9 @@ What it does, from a panel docked beside the 3D view:
   * Find      search the 3DFP filament catalog (brand / material / colour / hex).
   * Spools    list the spools in your 3DFP account, with a low stock filter, totals per material and
     Mark empty.
-  * For either, "Use in slot N" fetches 3DFP's OrcaSlicer preset for your printer + nozzle, puts its
-    values on the matching system preset in that filament slot (shows as an unsaved edit), and saves
-    it as a user preset file so it is in the filament list from the next start.
+  * For either, "Use in slot N" fetches 3DFP's OrcaSlicer preset for your printer + nozzle and selects it in that
+    filament slot under the filament's own name ("SUNLU PETG High Speed Matte Grey"), from a preset bundle the plugin
+    keeps. It can also save it as a user preset file, which is in the filament list from the next start.
   * Slots     each filament slot is labelled with its AMS position as 3DFP names it ("AMS: A-2") and
     linked to a 3DFP spool, by hand or automatically (the spool 3DFP has in this printer's AMS with the
     same type, support or not, and the closest colour, then the brand and finish in the preset name; a
@@ -42,7 +42,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-PLUGIN_VERSION = "1.3.0"
+PLUGIN_VERSION = "1.3.1"
 SITE = "https://3dfilamentprofiles.com"
 API_BASE = SITE + "/api/v1"
 USER_AGENT = "OrcaSlicer-3DFP-Plugin/" + PLUGIN_VERSION
@@ -380,6 +380,164 @@ def pick_base(inherits, ftype, catalog):
     return same[0]
 
 
+# --- slot presets with the filament's real name. 3DFP bases every preset on a Generic one, so a slot set to that base
+# reads "Generic PLA". Instead the plugin keeps its own local preset bundle per printer, with one preset per filament
+# ("Bambu Lab PLA Basic Red"), which OrcaSlicer can load while it's running (orca.host.preset.bundles.reload_local).
+BUNDLE_PREFIX = re.compile(r"^_(?:local|subscribed)/[^/]+/")
+
+
+def bare_preset(name):
+    """The name OrcaSlicer shows for a preset: '_local/3dfp_x/SUNLU PETG Matte Grey' -> 'SUNLU PETG Matte Grey'."""
+    return BUNDLE_PREFIX.sub("", str(name or ""))
+
+
+def _variant_words(text):  # "PLA Silk+" isn't "PLA Silk"
+    return set(re.findall(r"[a-z0-9.+]+", str(text or "").lower()))
+
+
+def _brand_word(item):
+    """'Bambu' for Bambu Lab, 'SUNLU' for SUNLU: how OrcaSlicer's own preset names start."""
+    brand = str(item.get("brand") or item.get("brand_name") or "").split()
+    return brand[0] if brand else ""
+
+
+def label_name(item, fallback=""):
+    """Brand, material, type and colour of a 3DFP spool or filament, as a preset name that is also a valid file name:
+    'Bambu Lab PLA Basic Red' (without the maker's colour number). fallback: 3DFP's preset name, when item is unknown."""
+    parts = [str(item.get(k) or "").strip() for k in ("brand", "brand_name", "material", "material_type", "color")]
+    if not any(parts):
+        parts = [re.sub(r"\s*\(3DFP[^)]*\)|\s*@.*$", "", str(fallback or ""))]
+    name = " ".join(x for x in parts if x).replace("@", " ")
+    name = re.sub(r"\s+", " ", re.sub(r"\s*\(\d+\)", "", name)).strip()
+    return preset_file_name(name)[:-len(".json")]
+
+
+def pick_parent(inherits, item, ftype, parents):
+    """The system preset a filament's own preset builds on: OrcaSlicer's preset for exactly this brand and type on this
+    printer ('Bambu PLA Basic @BBL H2C'), else the Generic one 3DFP names. parents: as catalog in pick_base."""
+    want = _variant_words("%s %s %s" % (_brand_word(item), item.get("material") or "", item.get("material_type") or ""))
+    own = [n for n, p in parents.items() if p.get("system") and "@" in n and not n.endswith("@System")
+           and _brand_word(item) and _variant_words(n.split("@")[0]) == want]
+    return min(own, key=lambda n: (len(n), n)) if own else pick_base(inherits, ftype, parents)
+
+
+def pick_named(inherits, item, ftype, catalog):
+    """When the filament can't get a preset of its own: the closest one of the same brand and type the slot offers
+    ('SUNLU PETG @System'), else as pick_base."""
+    brand = _brand_word(item).lower()
+    want = _variant_words("%s %s %s" % (brand, item.get("material") or "", item.get("material_type") or ""))
+    rows = []
+    for n, p in catalog.items():
+        w = _variant_words(bare_preset(n).split("@")[0])
+        if brand and brand in w and (p.get("type") or "").upper() == (ftype or "").upper() and "support" not in w - want:
+            rows.append((-len(want & w), len(w - want), n.endswith("@System"), len(n), n))
+    return min(rows)[-1] if rows else pick_base(inherits, ftype, catalog)
+
+
+def bundle_id(printer_name):
+    """The bundle's folder name: one per printer preset, so a filament can have a preset for each printer under one name."""
+    slug = re.sub(r"[^a-z0-9]+", "_", str(printer_name or "").lower()).strip("_") or "any"
+    return "3dfp_" + preset_file_name(slug)[:-len(".json")]
+
+
+def bundle_preset(preset, name, parent, printer_name, support=False, colour=True, app_version=""):
+    """3DFP's preset -> the JSON of the bundle's preset: its values, under the filament's name, on the chosen parent."""
+    data = user_preset_json(dict(preset, name=name), app_version)
+    data["inherits"] = parent
+    if not data.get("compatible_printers") and printer_name:
+        data["compatible_printers"] = [printer_name]
+    if support:  # the parent may be a plain PLA preset
+        data["filament_is_support"] = ["1"]
+    if not colour:
+        data.pop("default_filament_colour", None)
+    return data
+
+
+def same_settings(a, b):
+    """Two presets that print the same: the notes carry a date and the spool's code, so they don't count."""
+    skip = ("filament_notes", "name", "filament_settings_id", "version")
+    return {k: v for k, v in (a or {}).items() if k not in skip} == {k: v for k, v in (b or {}).items() if k not in skip}
+
+
+def name_presets(wanted, existing, in_use):
+    """Give each wanted preset a name. wanted: [(name, code, data)]; existing: {name: data} in the bundle now; in_use:
+    names in slots that aren't being filled. Two spools of one filament share a preset, unless their values differ (each
+    spool can have its own calibration): then the later one gets its code in the name. -> [name], {name: data} to write."""
+    names, write = [], {}
+    for name, code, data in wanted:
+        other = write.get(name) or (existing.get(name) if name in in_use else None)
+        if other is not None and not same_settings(other, dict(data)):
+            name = "%s (%s)" % (name, code)
+            data = dict(data, name=name, filament_settings_id=[name])
+        names.append(name)
+        write.setdefault(name, data)
+    return names, write
+
+
+def write_bundle(user_dir, bid, presets, app_version=""):
+    """Add or update presets ({name: data}) in the local bundle <user_dir>/_local/<bid>. -> undo(), which puts the files
+    back as they were, for when OrcaSlicer refuses the bundle: it would complain about it at every start."""
+    root = os.path.join(user_dir, "_local", bid)
+    fdir = os.path.join(root, "filament")
+    os.makedirs(fdir, exist_ok=True)
+    before = {}
+
+    def put(path, data):
+        old = None
+        if os.path.exists(path):
+            with open(path, "rb") as f:
+                old = f.read()
+        before[path] = old
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(data, f, indent=4, ensure_ascii=False, sort_keys=True)
+        os.replace(tmp, path)
+
+    def undo():
+        for path, old in before.items():
+            try:
+                if old is None:
+                    os.remove(path)
+                else:
+                    with open(path, "wb") as f:
+                        f.write(old)
+            except OSError:
+                pass
+
+    try:
+        for name, data in presets.items():
+            put(os.path.join(fdir, preset_file_name(name)), data)
+        put(os.path.join(root, "bundle_metadata.json"), {
+            "id": bid, "name": "3D Filament Profiles", "version": "1.0.0", "author": "3D Filament Profiles plugin",
+            "description": "Presets the 3D Filament Profiles plugin put in your filament slots.",
+            "imported_time": int(time.time()), "updated_time": int(time.time()), "print_presets": [],
+            "filament_presets": sorted(bundle_names(user_dir, bid)), "printer_presets": []})
+    except Exception:
+        undo()
+        raise
+    return undo
+
+
+def bundle_names(user_dir, bid):
+    try:
+        files = os.listdir(os.path.join(user_dir, "_local", bid, "filament"))
+    except OSError:
+        return []
+    return [f[:-len(".json")] for f in files if f.lower().endswith(".json")]
+
+
+def read_bundle(user_dir, bid):
+    """{name: data} of the presets in the bundle now."""
+    out = {}
+    for name in bundle_names(user_dir, bid):
+        try:
+            with open(os.path.join(user_dir, "_local", bid, "filament", name + ".json"), encoding="utf-8") as f:
+                out[name] = json.load(f)
+        except (OSError, ValueError):
+            pass
+    return out
+
+
 def first_hex(rgb):
     """'#88BFFF,#DA63C4' -> '#88BFFF'; None when there's no colour."""
     m = re.search(r"#[0-9A-Fa-f]{6}", rgb or "")
@@ -590,6 +748,12 @@ def name_score(slot, spool):
     return len(preset & words)
 
 
+def own_preset(slot, spool):
+    """2: the slot has the preset the plugin made for this very spool (its code is in the name); 1: for this filament."""
+    name, preset = label_name(spool), str(slot.get("preset") or "")
+    return 2 if preset == "%s (%s)" % (name, spool.get("short_code")) else 1 if preset == name else 0
+
+
 def link_slots(slots, grams, spools, printer_name, code="", manual=None):
     """Choose a spool for every slot that used filament.
     slots: [{"preset", "color", "type"}] (slot 1 first); grams: per-slot grams; manual: {"1": short code} links the
@@ -625,7 +789,8 @@ def link_slots(slots, grams, spools, printer_name, code="", manual=None):
                 continue
             ts = type_score(sl.get("type"), sp)
             if ts:
-                cands.append([-ts, round(colour_distance(sl.get("color"), sp.get("rgb"))), sp.get("short_code") in taken,
+                # a preset made for this spool beats the colour: OrcaSlicer 2.5.4 leaves a slot's colour as it was
+                cands.append([-10 * ts - own_preset(sl, sp), round(colour_distance(sl.get("color"), sp.get("rgb"))), sp.get("short_code") in taken,
                               -name_score(sl, sp), key, label, sp])
         if not cands:
             if k in away:  # nothing in the AMS fits: keep the hand link (slice checks flag it as stale)
@@ -635,7 +800,7 @@ def link_slots(slots, grams, spools, printer_name, code="", manual=None):
                 unmatched.append({"slot": k, "why": "no %s%s spool in %s's AMS on 3DFP" % (
                     sl.get("type") or "matching", " support" if support else "", printer)})
             continue
-        # best type first; then, among spools near the closest colour, an unused spool, then the preset name's brand and
+        # best type first, and the slot's own preset; then, among spools near the closest colour, an unused spool, then the preset name's brand and
         # finish words, then the exact colour, then AMS order
         top = min(c[0] for c in cands)
         near = min(c[1] for c in cands if c[0] == top) + COLOUR_NEAR
@@ -1009,7 +1174,7 @@ a{color:var(--accent);cursor:pointer;text-decoration:none}
 <section id="slots">
   <div class="card"><div class="label">Spool in each filament slot</div><div id="slotlist"></div>
   <div class="row wrap" style="margin-top:8px"><button class="btn ghost" id="slref" data-tip="Reads OrcaSlicer's filament slots again (presets and colours) and updates the AMS positions and spools shown above. Use it after changing filaments in OrcaSlicer. It doesn't contact 3DFP.">Reread Orca slots</button>
-  <button class="btn ghost" id="loadams" data-tip="Sets OrcaSlicer's filament slots to the spools your 3DFP locations place in this printer (it doesn't read the AMS itself): slot 1 gets the first AMS position, slot 2 the next, and so on (AMS HT and external spools last). Each slot gets that spool's 3DFP preset and colour, replacing the filament it has now. Press twice to confirm.">Fill slots from 3DFP</button>
+  <button class="btn ghost" id="loadams" data-tip="Sets OrcaSlicer's filament slots to the spools your 3DFP locations place in this printer (it doesn't read the AMS itself): slot 1 gets the first AMS position, slot 2 the next, and so on (AMS HT and external spools last). Each slot gets a preset named after its spool (brand, type and colour) with 3DFP's settings, replacing the filament it has now. Press twice to confirm.">Fill slots from 3DFP</button>
   <button class="btn ghost" id="clearlinks" data-tip="Removes every spool you picked for a slot by hand. With auto-link on, each slot then uses the spool 3DFP has in this printer's AMS with the same material and the closest colour (then the brand and finish in the preset name). OrcaSlicer's slots and your 3DFP spools don't change. Press twice to confirm.">Reset spool links</button></div></div>
   <div class="card"><div class="label">Last slice</div><div id="slice" class="meta" style="white-space:normal">Slice a plate to see the grams per slot.</div>
   <div id="checks"></div>
@@ -1028,7 +1193,7 @@ a{color:var(--accent);cursor:pointer;text-decoration:none}
   <div class="field"><div class="t">Nozzle</div><select id="s_nozzle"><option value="auto">auto</option><option>0.2</option><option>0.4</option><option>0.6</option><option>0.8</option></select></div>
   <label class="check"><input type="checkbox" id="s_pa"><span><b>Include pressure advance</b><br><span class="meta" style="white-space:normal">3DFP leaves K out by default because it depends on printer and nozzle.</span></span></label>
   <label class="check"><input type="checkbox" id="s_save"><span><b>Also save as a user preset</b><br><span class="meta" style="white-space:normal">Writes the preset file, so it is in the filament list from the next start.</span></span></label>
-  <label class="check"><input type="checkbox" id="s_color"><span><b>Set the slot colour</b> from the filament</span></label>
+  <label class="check"><input type="checkbox" id="s_color"><span><b>Use the filament's colour</b><br><span class="meta" style="white-space:normal">Puts it in the slot's preset. OrcaSlicer 2.5.4 still shows the slot's own colour; click that in OrcaSlicer to change it.</span></span></label>
   <label class="check"><input type="checkbox" id="s_offer"><span><b>Offer to deduct</b> filament from 3DFP spools when a print starts</span></label>
   <label class="check"><input type="checkbox" id="s_auto"><span><b>Deduct without asking</b> when a print starts</span></label>
   <label class="check"><input type="checkbox" id="s_link"><span><b>Link slots to spools automatically</b><br><span class="meta" style="white-space:normal">A slot with no spool picked in Slots uses the spool 3DFP has in this printer's AMS with the same type and closest colour, then the brand and finish in the preset name (keep 3DFP locations current, e.g. with 3DFP AMS Sync: github.com/macdat-git/3dfp-ams-sync).</span></span></label>
@@ -1274,6 +1439,7 @@ if orca is not None:
             self.busy = False
             self.client = None
             self.spools = []
+            self.filaments = {}    # {id: filament} from Find, for the names of their presets
             self.spools_at = 0.0   # when self.spools was fetched from 3DFP
             self.last_slice = {}
             self.hist_lock = threading.Lock()
@@ -1410,7 +1576,7 @@ if orca is not None:
         # ----- reading OrcaSlicer state (UI thread)
         def host_state(self):
             s = self.settings()
-            st = {"printer_name": "", "printer_code": "ANY", "nozzle": "0.4", "slots": [], "catalog": {},
+            st = {"printer_name": "", "printer_code": "ANY", "nozzle": "0.4", "slots": [], "catalog": {}, "parents": {},
                   "all_filaments": [], "user_dir": "", "app_version": "", "signed_in": False}
             try:
                 info = orca.host.app_info() or {}
@@ -1447,12 +1613,12 @@ if orca is not None:
                         sup = [str(v).strip().lower() in ("1", "true") for v in as_list(b.full_config_value("filament_is_support"))]
                     except Exception:
                         sup = []
-                    st["slots"] = [{"preset": n, "color": colors[i] if i < len(colors) else "", "type": types[i] or "",
+                    st["slots"] = [{"preset": bare_preset(n), "id": n, "color": colors[i] if i < len(colors) else "", "type": types[i] or "",
                                     "support": sup[i] if i < len(sup) else None}
                                    for i, n in enumerate(names)]
                 except Exception:
                     pass
-                st["catalog"] = self._catalog(b)
+                st["catalog"], st["parents"] = self._catalog(b)
                 try:  # every filament preset, hidden ones too: valid parents for a saved user preset
                     st["all_filaments"] = list(b.filaments.preset_names())
                 except Exception:
@@ -1471,21 +1637,24 @@ if orca is not None:
                 return ""
 
         def _catalog(self, b):
-            out = {}
+            """-> (presets a slot can select, those plus the hidden ones: valid parents for a preset on this printer)."""
+            out, parents = {}, {}
             try:
                 coll = b.filaments
                 for i in range(coll.size()):
                     p = coll.preset(i)
-                    if not (_v(p.is_visible) and _v(p.is_compatible)):
+                    if not _v(p.is_compatible):
                         continue
                     try:
                         ft = (as_list(p.config_value("filament_type")) or [""])[0]
                     except Exception:
                         ft = ""
-                    out[p.name] = {"type": ft, "system": bool(_v(p.is_system))}
+                    parents[p.name] = {"type": ft, "system": bool(_v(p.is_system))}
+                    if _v(p.is_visible):
+                        out[p.name] = parents[p.name]
             except Exception:
                 pass
-            return out
+            return out, parents
 
         def _user_dir(self, b, signed_in):
             """Folder holding the active user's presets: <data_dir>/user/<id or 'default'>."""
@@ -1725,6 +1894,7 @@ if orca is not None:
         # ----- jobs (worker thread)
         def job_search(self, q, material, page):
             r = self.api().search(q=q, material=material, page=page)
+            self.filaments.update({str(f.get("id")): f for f in (r or {}).get("data") or [] if isinstance(f, dict)})
             self.post({"type": "results", "result": r, "page": page})
 
         def job_details(self, fid):
@@ -1747,85 +1917,142 @@ if orca is not None:
         def job_profile(self, action, kind, ident, slot, st):
             self.result(*self.use_profile(action, kind, ident, slot, st, self.settings()))
 
-        def use_profile(self, action, kind, ident, slot, st, s, remember=True):
-            """Fetch 3DFP's preset for a filament or spool; save it and/or put it on a slot. remember: link the slot
-            (and the preset) to that spool. -> (ok, title, lines, more). Worker thread only."""
+        def fetch_profile(self, kind, ident, st, s):
+            """3DFP's preset for a filament or spool (1 request). -> {kind, ident, item, preset, inherits, ftype, more}."""
             args = dict(printer=st["printer_code"], nozzle=st["nozzle"], pressure_advance=bool(s.get("pressure_advance")))
             if kind == "spool":
                 prof = self.api().spool_profile(ident, **args)
-                rgb = next((sp.get("rgb") for sp in self.spools if sp.get("short_code") == ident), None)
+                item = next((sp for sp in self.spools if sp.get("short_code") == ident), None) or {}
             else:
                 prof = self.api().filament_profile(int(ident), **args)
-                rgb = None
-            preset = (prof or {}).get("preset") or {}
+                item = self.filaments.get(str(ident)) or {}
+            preset = dict((prof or {}).get("preset") or {})
             if not preset.get("name"):
                 raise ApiError(200, "bad_response", "3DFP didn't return a preset")
-            name = preset["name"]
-            lines, more = [], []
+            colour = first_hex(item.get("rgb")) or first_hex(",".join(as_list(preset.get("default_filament_colour"))))
+            if colour:
+                preset["default_filament_colour"] = [colour]
+            more = []
             for a in prof.get("applied") or []:
                 more.append("%s = %s  (from %s)" % (a.get("label") or a.get("key"), a.get("value"), a.get("source")))
             for o in prof.get("omitted") or []:
                 more.append("left out %s = %s: %s %s" % (o.get("source"), o.get("value"), o.get("reason"), o.get("detail") or ""))
             more += ["note: " + w for w in prof.get("warnings") or []]
+            return {"kind": kind, "ident": ident, "item": item, "preset": preset, "more": more,
+                    "inherits": prof.get("inherits") or preset.get("inherits") or "",
+                    "ftype": (as_list(preset.get("filament_type")) or [""])[0]}
 
-            ftype = (as_list(preset.get("filament_type")) or [""])[0]
-            inherits = prof.get("inherits") or preset.get("inherits") or ""
-            base = pick_base(inherits, ftype, st["catalog"])
+        def save_user_preset(self, got, st):
+            """Write 3DFP's preset as a user preset. -> (path or None, lines); notes go to got["more"]."""
+            preset, inherits, lines = dict(got["preset"]), got["inherits"], []
+            known = set(st.get("all_filaments") or [])
+            if known and inherits not in known:  # OrcaSlicer drops a user preset whose parent is missing
+                parent = pick_base(inherits, got["ftype"], st["catalog"]) or \
+                    pick_base(inherits, got["ftype"], {n: {"type": got["ftype"], "system": True} for n in known})
+                if parent:
+                    preset["inherits"] = parent
+                    got["more"].append("OrcaSlicer has no “%s”, so the saved preset inherits “%s”." % (inherits, parent))
+            if not st["user_dir"]:
+                return None, ["Couldn't find the OrcaSlicer user preset folder, preset not saved."]
+            try:
+                path, replaced = write_user_preset(st["user_dir"], preset, st["app_version"],
+                                                   os.path.join(storage_dir(), "backups"))
+            except PermissionError:
+                return None, ["OrcaSlicer blocked writing the preset file."]
+            except OSError as e:
+                return None, ["Couldn't write the preset file: %s" % e]
+            lines.append(("Updated" if replaced else "Saved") + " user preset \u201c%s\u201d. It shows in the "
+                         "filament list after OrcaSlicer restarts." % preset["name"])
+            got["more"].append("file: " + path)
+            return path, lines
 
-            saved = None
-            if action == "save" or s.get("save_preset"):
-                file_preset = dict(preset)
-                known = set(st.get("all_filaments") or [])
-                if known and inherits not in known:  # OrcaSlicer drops a user preset whose parent is missing
-                    parent = base or pick_base(inherits, ftype, {n: {"type": ftype, "system": True} for n in known})
-                    if parent:
-                        file_preset["inherits"] = parent
-                        more.append("OrcaSlicer has no “%s”, so the saved preset inherits “%s”." % (inherits, parent))
-                if not st["user_dir"]:
-                    lines.append("Couldn't find the OrcaSlicer user preset folder, preset not saved.")
-                else:
-                    try:
-                        path, replaced = write_user_preset(st["user_dir"], file_preset, st["app_version"],
-                                                           os.path.join(storage_dir(), "backups"))
-                        saved = path
-                        lines.append(("Updated" if replaced else "Saved") + " user preset \u201c%s\u201d. It shows in the "
-                                     "filament list after OrcaSlicer restarts." % name)
-                        more.append("file: " + path)
-                    except PermissionError:
-                        lines.append("OrcaSlicer blocked writing the preset file.")
-                    except OSError as e:
-                        lines.append("Couldn't write the preset file: %s" % e)
+        def add_to_bundle(self, gots, st, s, slots):
+            """Give each fetched filament a preset with its real name in the plugin's local bundle and load it in the running
+            OrcaSlicer. slots: the slots about to be filled. -> [the preset's full name, or None], problem or ""."""
+            wanted, index, names = [], [], [None] * len(gots)
+            try:
+                reload_local = orca.host.preset.bundles.reload_local
+                if not st.get("user_dir"):
+                    return names, "the user preset folder wasn't found"
+                parents = st.get("parents") or st["catalog"]
+                for i, got in enumerate(gots):
+                    parent = pick_parent(got["inherits"], got["item"], got["ftype"], parents)
+                    if not parent:
+                        continue  # OrcaSlicer refuses a bundle with a preset whose parent it doesn't know
+                    name = label_name(got["item"], got["preset"]["name"])
+                    wanted.append((name, got["ident"], bundle_preset(
+                        got["preset"], name, parent, st["printer_name"], spool_is_support(got["item"]),
+                        bool(s.get("set_color")), st["app_version"])))
+                    index.append(i)
+                    got["more"].append("built on OrcaSlicer's \u201c%s\u201d" % parent)
+                if not wanted:
+                    return names, "no matching system preset for this printer"
+                bid = bundle_id(st["printer_name"])
+                prefix = "_local/%s/" % bid
+                in_use = {sl["preset"] for i, sl in enumerate(st["slots"], 1)
+                          if i not in slots and str(sl.get("id") or "").startswith(prefix)}
+                given, write = name_presets(wanted, read_bundle(st["user_dir"], bid), in_use)
+                undo = write_bundle(st["user_dir"], bid, write, st["app_version"])
+                try:
+                    reload_local(bid)
+                except Exception:
+                    undo()
+                    raise
+            except Exception as e:  # an OrcaSlicer without local bundles, a blocked write, a refused reload
+                self.log("preset bundle not loaded (%s: %s)" % (type(e).__name__, e))
+                return [None] * len(gots), str(e) or type(e).__name__
+            for i, name in zip(index, given):
+                names[i] = prefix + name
+            return names, ""
 
-            if action == "save":
-                return saved is not None, ("Saved " if saved else "Not saved: ") + name, lines, more
-
-            # apply to the slot now, on top of a system preset the slot can select
+        def put_in_slot(self, slot, got, full_name, problem, st, s):
+            """Select the filament's own preset in the slot; without one, the closest preset OrcaSlicer has, with 3DFP's
+            values on top as an unsaved edit. -> (ok, preset name shown, lines)."""
+            if full_name:
+                orca.host.preset.filament.begin_update(slot, preset_name=full_name)  # selecting is all it takes
+                return True, bare_preset(full_name), ["Slot %d now uses \u201c%s\u201d with 3DFP's settings." % (
+                    slot, bare_preset(full_name))]
+            base = pick_named(got["inherits"], got["item"], got["ftype"], st["catalog"])
             if not base:
-                lines.insert(0, "No %s system preset is available for this printer, so it wasn't applied to a slot. "
-                                "Tick one in the filament selection, or restart to use the saved preset." % (ftype or "matching"))
-                return False, "Not applied: " + name, lines, more
-            if base != inherits:
-                more.append("3DFP's base \u201c%s\u201d isn't in this slot's list (tick it in the filament selection "
-                            "to use it); used \u201c%s\u201d." % (inherits, base))
-            values = slot_values(preset)
-            colour = first_hex(rgb) or first_hex(",".join(as_list(preset.get("default_filament_colour"))))
-            if s.get("set_color") and colour:  # OrcaSlicer's filament presets carry the slot colour here
-                values["default_filament_colour"] = [colour]
+                return False, "", ["No %s system preset is available for this printer, so it wasn't applied to a slot. "
+                                   "Tick one in the filament selection, or restart to use the saved preset."
+                                   % (got["ftype"] or "matching")]
+            got["more"].append("Couldn't add a preset with the filament's own name (%s), so the slot uses \u201c%s\u201d."
+                               % (problem, base))
+            values = slot_values(got["preset"])
+            if not s.get("set_color"):
+                values.pop("default_filament_colour", None)
             applied, skipped = self.apply_to_slot(slot, base, values, st["catalog"])
-            if kind == "spool" and remember:  # this slot now holds that spool
+            lines = ["Slot %d now uses \u201c%s\u201d with %d 3DFP setting%s (unsaved edit: save it from the "
+                     "filament settings to keep it in this session)." % (slot, bare_preset(base), len(applied),
+                                                                          "" if len(applied) == 1 else "s")]
+            if skipped:
+                lines.append("%d setting%s couldn't be applied (see details)." % (len(skipped), "" if len(skipped) == 1 else "s"))
+                got["more"] += ["skipped %s: %s" % (k, e) for k, e in skipped]
+            return True, bare_preset(base), lines
+
+        def use_profile(self, action, kind, ident, slot, st, s):
+            """Fetch 3DFP's preset for a filament or spool; save it and/or put it in a slot, and link the slot (and the
+            preset) to that spool. -> (ok, title, lines, more). Worker thread only."""
+            got = self.fetch_profile(kind, ident, st, s)
+            name, lines, saved = got["preset"]["name"], [], None
+            if action == "save" or s.get("save_preset"):
+                saved, lines = self.save_user_preset(got, st)
+            if action == "save":
+                return saved is not None, ("Saved " if saved else "Not saved: ") + name, lines, got["more"]
+            names, problem = self.add_to_bundle([got], st, s, {slot})
+            ok, shown, placed = self.put_in_slot(slot, got, names[0], problem, st, s)
+            if not ok:
+                return False, "Not applied: " + name, placed + lines, got["more"]
+            if kind == "spool":  # this slot now holds that spool
                 m = dict(s.get("slot_spools") or {})
                 m[str(slot)] = ident
                 self.set_setting("slot_spools", m)
                 ps = dict(self.settings().get("preset_spools") or {})
-                ps[base] = ident
+                ps[shown] = ident
                 ps[name] = ident
                 self.set_setting("preset_spools", ps)
-            lines.insert(0, "Slot %d now uses \u201c%s\u201d with %d 3DFP setting%s (unsaved edit: save it from the "
-                            "filament settings to keep it in this session)." % (slot, base, len(applied), "" if len(applied) == 1 else "s"))
-            if skipped:
-                lines.append("%d setting%s couldn't be applied (see details)." % (len(skipped), "" if len(skipped) == 1 else "s"))
-                more += ["skipped %s: %s" % (k, e) for k, e in skipped]
-            return True, name, lines, more
+            return True, shown, placed + lines, got["more"]
 
         def apply_to_slot(self, slot, base, values, catalog):
             """Select base in the slot, then stage and commit all values; fall back to one key at a time."""
@@ -2224,22 +2451,37 @@ if orca is not None:
                 self.result(False, "3DFP has no spools in %s's AMS" % printer)
                 return
             lines, more, links, failed = [], [], dict(s.get("slot_spools") or {}), 0
+            gots, errors = {}, {}
             for slot, label, sp in plan:
-                code = sp.get("short_code")
                 try:
-                    ok, title, ln, mo = self.use_profile("use", "spool", code, slot, st, s, remember=False)
+                    gots[slot] = self.fetch_profile("spool", sp.get("short_code"), st, s)
                 except ApiError as e:
-                    ok, title, ln, mo = False, e.friendly(), [], []
+                    errors[slot] = e.friendly()
+            names, problem = self.add_to_bundle(list(gots.values()), st, s, set(gots)) if gots else ([], "")
+            names = dict(zip(gots, names))  # one reload of OrcaSlicer's presets for all slots
+            for slot, label, sp in plan:
+                code, got = sp.get("short_code"), gots.get(slot)
+                where, ok, ln = location_name(sp.get("location")) or label, False, []
+                if got:
+                    if s.get("save_preset"):
+                        ln = self.save_user_preset(got, st)[1]
+                    try:
+                        ok, shown, placed = self.put_in_slot(slot, got, names[slot], problem, st, s)
+                        ln = placed[1:] + ln
+                        if not ok:
+                            errors[slot] = placed[0]
+                    except Exception as e:  # e.g. the user cancelled OrcaSlicer's unsaved changes question
+                        errors[slot] = str(e) or type(e).__name__
                 if ok:
-                    lines.append("Slot %d: %s, %s (%s)" % (slot, location_name(sp.get("location")) or label, self._desc(code), code))
+                    lines.append("Slot %d: %s, %s (%s)" % (slot, where, shown, code))
                     if s.get("auto_link", True):
                         links.pop(str(slot), None)  # auto-link finds it from its location; a manual link would go stale
                     else:
                         links[str(slot)] = code
                 else:
                     failed += 1
-                    lines.append("Slot %d: %s, %s not loaded: %s" % (slot, location_name(sp.get("location")) or label, code, title))
-                more += ["slot %d: %s" % (slot, x) for x in ln[1:] + mo]
+                    lines.append("Slot %d: %s, %s not loaded: %s" % (slot, where, code, errors.get(slot, "")))
+                more += ["slot %d: %s" % (slot, x) for x in ln + (got["more"] if got else [])]
             self.set_setting("slot_spools", links)
             if left:
                 lines.append("OrcaSlicer has %d filament slots and %s has %d spools: add %d filament%s in OrcaSlicer's "
@@ -2250,6 +2492,16 @@ if orca is not None:
                 lines.append("Slot%s %s left as %s." % ("s" if len(st["slots"]) - len(plan) > 1 else "",
                                                         ", ".join(str(i) for i in range(len(plan) + 1, len(st["slots"]) + 1)),
                                                         "they were" if len(st["slots"]) - len(plan) > 1 else "it was"))
+            try:  # the presets carry the spools' colours, but OrcaSlicer 2.5.4 has no way for a plugin to set a slot's colour
+                now = self.host_state()["slots"]
+            except Exception:
+                now = []
+            off = ["slot %d %s" % (slot, first_hex(sp.get("rgb"))) for slot, label, sp in plan
+                   if slot in gots and slot not in errors and slot <= len(now) and first_hex(sp.get("rgb"))
+                   and first_hex(now[slot - 1]["color"]) and colour_distance(now[slot - 1]["color"], sp.get("rgb")) > COLOUR_WARN]
+            if off and s.get("set_color"):
+                lines.append("OrcaSlicer kept these slots' old colours, and it uses colours to pick the AMS slot when you print. "
+                             "Click the colour in OrcaSlicer's list to change it: %s." % ", ".join(off))
             more.append("%d requests: 1 for the spool list, 1 per spool's profile." % (1 + len(plan)))
             self.log("load AMS %s: %s" % (printer, "; ".join(lines)))
             self.result(failed == 0, "Loaded %d spool%s from %s" % (len(plan) - failed, "" if len(plan) - failed == 1 else "s",

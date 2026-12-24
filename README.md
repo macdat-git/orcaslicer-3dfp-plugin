@@ -30,8 +30,13 @@ A **3DFP** panel docks on the right of the Prepare/Preview tabs:
 
 **Use in slot N** (for a catalog filament or one of your spools):
 1. Asks 3DFP for its OrcaSlicer preset for your printer + nozzle (for a spool, your calibrated temps/flow/K are used).
-2. Selects the matching system preset in that slot (e.g. `Bambu PLA Basic @BBL H2C`, or a Generic preset of the
-   same type if that one isn't enabled) and applies the 3DFP values on top. It shows as an unsaved edit, and you can save it from the filament settings.
+2. Makes a preset with the filament's real name (brand, type and colour, e.g. *Bambu Lab PLA Basic Red* or *SUNLU PETG High Speed
+   Matte Grey*) and 3DFP's values, and selects it in that slot right away. It builds on OrcaSlicer's own preset for that brand and
+   type when your printer has one (`Bambu PLA Basic @BBL H2C`), otherwise on the Generic preset 3DFP names. These presets are in
+   OrcaSlicer's filament list under *Bundle presets*, one set per printer, in
+   `%APPDATA%\OrcaSlicer\user\<id>\_local\3dfp_<printer>\`. Two spools of the same filament share a preset unless you calibrated
+   them differently; then the second one has its spool code in the name.
+   If OrcaSlicer doesn't accept them, the slot gets the closest preset of the same brand with the 3DFP values as an unsaved edit.
 3. Also writes it as a user preset (`%APPDATA%\OrcaSlicer\user\<id>\filament\<name>.json`), which shows up in the filament list
    **after OrcaSlicer restarts**. If a file with that name already exists, the old one is backed up to the plugin's data folder first.
    If you're signed in to Orca Cloud, OrcaSlicer uploads a new preset at that restart. An updated preset is marked in its `.info`
@@ -49,7 +54,8 @@ Which spool a slot uses:
    that 3DFP has somewhere other than this printer (on a shelf, in the other printer) was swapped out since you picked it:
    if a spool in the printer's AMS matches the slot, auto-link uses that one instead, and the slice check says so.
 2. Otherwise (**Link slots to spools automatically**, on by default), the spool your 3DFP spool list places in the
-   selected printer's AMS. It must have the same filament type, and the closest colour wins. Support filament (such as Bambu Support For PLA/PETG, whose type is PLA) only matches a spool that 3DFP lists as support, and a plain PLA slot never gets a support spool. When two spools
+   selected printer's AMS. It must have the same filament type. A slot with a preset the plugin made goes to the spool of that name;
+   otherwise the closest colour wins. Support filament (such as Bambu Support For PLA/PETG, whose type is PLA) only matches a spool that 3DFP lists as support, and a plain PLA slot never gets a support spool. When two spools
    have the same type and about the same colour, the one whose brand and finish appear in the slot's preset name wins
    (Bambu PETG Basic goes to the Bambu Lab PETG Basic spool, not a SUNLU PETG High Speed Matte one), much as OrcaSlicer
    matches filament IDs when it sends the print. On a full tie, the first AMS
@@ -85,8 +91,10 @@ spool each used slot would be deducted from and warns, in a notification and und
 It uses the spool list the plugin already has, and reloads it (one request) only when it's more than an hour old.
 
 **Fill slots from 3DFP** (Slots) sets the filament slots from the spools your 3DFP locations place in the selected printer (it doesn't read the AMS itself): slot 1 gets the spool in AMS
-A-1, slot 2 the next AMS position, and so on (AMS HT and external spools last). Each slot gets that spool's 3DFP preset, as
-with **Use in slot**, and its colour. With auto-link on, any link you set by hand on those slots is removed, because auto-link finds the
+A-1, slot 2 the next AMS position, and so on (AMS HT and external spools last). Each slot gets a preset
+with that spool's name and 3DFP settings, as with **Use in slot**. OrcaSlicer 2.5.4 doesn't let a plugin change a slot's colour, so the
+result lists the slots whose colour doesn't match their spool; change those in OrcaSlicer, because it uses the colours to pick
+the AMS slot when you print. With auto-link on, any link you set by hand on those slots is removed, because auto-link finds the
 spools from their locations; with it off, the slots are linked to the spools. If OrcaSlicer has fewer filament slots than the AMS
 has spools, the result says how many to add. Press it twice: the first press asks you to confirm. It costs one request for the
 spool list plus one per spool.
@@ -181,7 +189,8 @@ parsing. It also loads the plugin against a stub `orca` module.
 
 ## Notes / limits
 
-- The OrcaSlicer plugin API can edit a slot's preset but can't create a new preset in a running session. That's why the saved preset file only appears after a restart, while the slot edit works right away.
+- A preset saved with **Save preset** (a user preset) only appears after OrcaSlicer restarts. The presets the plugin puts in slots are
+  in a local preset bundle, which OrcaSlicer can load while it's running.
 - Orca Cloud sync keeps a preset's cloud ID in the `.info` file next to its `.json`, and OrcaSlicer writes that file itself.
   On each sync, OrcaSlicer deletes a local preset that has a cloud ID the cloud doesn't list. So never make up a `setting_id`:
   leave it empty and OrcaSlicer uploads the preset as new. The plugin never writes one. It clears the ID in a `.info` left over
