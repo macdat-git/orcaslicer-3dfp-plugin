@@ -3,6 +3,19 @@
 The 3DFP API that this plugin uses is a paid, subscription-based add-on to a 3dfilamentprofiles.com account
 (also included in some Patreon tiers). Without an API key the plugin can't do anything.
 
+## 1.3.3 (2026-12-24)
+
+**Fill slots from 3DFP puts each spool in its own slot.** It used to count along: first spool in slot 1, next one in slot 2, and
+so on. When 3DFP had no spool for one AMS position, or OrcaSlicer had its slots in another order (filaments added later sit at the
+end), the spools after it landed in the wrong slots and the last slot kept its old name. Now a spool goes to the slot with its
+filament type, colour and name, and only the ones that match no slot are placed in AMS order.
+
+**It tells you which slot it couldn't fill.** A slot without a spool in 3DFP keeps what it had, and the result starts with
+that slot and the AMS position 3DFP has nothing for. A slot where OrcaSlicer doesn't take the new filament is tried a second time and
+reported if that fails too.
+
+If 1.3.2 or older filled slots wrongly, sync the filament list from the AMS in OrcaSlicer first, then press *Fill slots from 3DFP*.
+
 ## 1.3.2 (2026-12-23)
 
 **"Bambu Lab" in full.** OrcaSlicer draws its Bambu logo in place of the word "Bambu" at the start of a slot's filament name, so

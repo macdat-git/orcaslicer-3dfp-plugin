@@ -91,8 +91,9 @@ spool each used slot would be deducted from and warns, in a notification and und
 
 It uses the spool list the plugin already has, and reloads it (one request) only when it's more than an hour old.
 
-**Fill slots from 3DFP** (Slots) sets the filament slots from the spools your 3DFP locations place in the selected printer (it doesn't read the AMS itself): slot 1 gets the spool in AMS
-A-1, slot 2 the next AMS position, and so on (AMS HT and external spools last). Each slot gets a preset
+**Fill slots from 3DFP** (Slots) sets the filament slots from the spools your 3DFP locations place in the selected printer (it doesn't read the AMS itself). Each spool goes to the slot
+with its filament type, colour and name; spools that match no slot take the free ones in AMS order (AMS HT and external spools
+last). A slot whose spool isn't in 3DFP keeps what it has, and the result names it and the AMS position. Each slot gets a preset
 with that spool's name and 3DFP settings, as with **Use in slot**. OrcaSlicer 2.5.4 doesn't let a plugin change a slot's colour, so the
 result lists the slots whose colour doesn't match their spool; change those in OrcaSlicer, because it uses the colours to pick
 the AMS slot when you print. With auto-link on, any link you set by hand on those slots is removed, because auto-link finds the

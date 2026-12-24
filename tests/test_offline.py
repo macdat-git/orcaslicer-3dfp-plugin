@@ -359,14 +359,47 @@ check("manual link in the printer", m.slot_positions(slots[:1], spools, H2C, "H2
 check("auto-link off: only manual links", list(m.slot_positions(slots, spools, H2C, "H2C", {"2": "G4"}, auto=False)), ["2"])
 check("printer not in 3DFP: no positions", m.slot_positions(slots, spools, "Voron 2.4"), {})
 
-# --- Load my AMS: this printer's spools in AMS order onto the filament slots
-pr, plan, left = m.ams_load_plan(spools, H2C, "H2C", 4)
+# --- Fill slots from 3DFP: each of this printer's spools onto the slot it belongs in
+new = [{"preset": "Generic PLA", "color": "#26A69A", "type": "PLA"}] * 4   # a new project: nothing matches, so AMS order
+pr, plan, left, gaps = m.ams_load_plan(spools, H2C, "H2C", new)
 check("load printer", pr, "H2C")
 check("load order", [(i, label, s["short_code"]) for i, label, s in plan],
       [(1, "A-1", "Y1"), (2, "A-2", "K2"), (3, "A-3", "K3"), (4, "A-4", "G4")])
 check("load leftovers", [label for label, _ in left], ["B-4", "HT-A-1", "External Spool 1"])
-check("load fewer spools than slots", len(m.ams_load_plan(spools, "Bambu Lab P2S 0.4 nozzle", "P2S", 4)[1]), 1)
-check("load unknown printer", m.ams_load_plan(spools, "Voron", "ANY", 4)[0], "")
+check("load fewer spools than slots", len(m.ams_load_plan(spools, "Bambu Lab P2S 0.4 nozzle", "P2S", new)[1]), 1)
+check("load unknown printer", m.ams_load_plan(spools, "Voron", "ANY", new)[0], "")
+# 2026-12-24: C-3 and C-4 were loaded later, so OrcaSlicer has them after the AMS HTs, and 3DFP had no spool for C-3
+ams14 = [("A-1", "SUNLU", "PETG", "High Speed Matte", "#898989"), ("A-2", "Bambu Lab", "PETG", "Basic", "#FCE300"),
+         ("A-3", "SUNLU", "PETG", "Basic", "#C12E1F"), ("A-4", "SUNLU", "PETG", "Basic", "#000000"),
+         ("B-1", "Bambu Lab", "PLA", "Basic", "#C12E1F"), ("B-2", "SUNLU", "PLA", "Meta", "#7C4B00"),
+         ("B-3", "Bambu Lab", "PLA", "Basic", "#FEC600"), ("B-4", "Bambu Lab", "PLA", "Basic", "#FFFFFF"),
+         ("C-1", "SUNLU", "PLA", "Basic", "#FF6A13"), ("C-2", "Bambu Lab", "PLA", "Basic", "#000000"),
+         ("HT-A-1", "SUNLU", "PETG", "High Speed Matte", "#FFFFF9"), ("HT-B-1", "SUNLU", "ASA", "Basic", "#161616"),
+         ("C-3", "SUNLU", "PLA", "Matte", "#000000"), ("C-4", "Bambu Lab", "PETG", "Basic", "#000000")]
+sp14 = [{"short_code": p, "brand": br, "material": ma, "material_type": ty, "color": "c", "rgb": c, "remaining_grams": 500,
+         "location": "Printer: H2C, AMS: " + p} for p, br, ma, ty, c in ams14]
+no_c3 = [x for x in sp14 if x["short_code"] != "C-3"]
+def synced(rows):  # the slots as OrcaSlicer's own AMS sync makes them
+    return [{"preset": "%s %s%s @BBL H2C" % (br.split()[0] if br != "SUNLU" else "Generic", ma, " " + ty if br != "SUNLU" else ""),
+             "color": c, "type": ma, "support": False} for p, br, ma, ty, c in rows]
+def filled(sps, sls):
+    got = m.ams_load_plan(sps, H2C, "H2C", sls)
+    return {i: s["short_code"] for i, _l, s in got[1]}, [l for l, _ in got[2]], got[3]
+want14 = {i: r[0] for i, r in enumerate(ams14, 1)}
+check("slots out of AMS order", filled(sp14, synced(ams14)), (want14, [], []))
+check("a spool missing in 3DFP doesn't shift the others", filled(no_c3, synced(ams14)),
+      ({i: c for i, c in want14.items() if c != "C-3"}, [], ["AMS: C-3"]))
+in_order = sorted(ams14, key=lambda r: m.spool_position("Printer: H2C, AMS: " + r[0])[2])
+check("the same in AMS order", filled(no_c3, synced(in_order))[0],
+      {i: r[0] for i, r in enumerate(in_order, 1) if r[0] != "C-3"})
+swapped = [dict(x, rgb="#00AE42", material_type="Matte") if x["short_code"] == "C-4" else x for x in no_c3]
+check("a changed spool goes to the slot that keeps the AMS order", filled(swapped, synced(in_order))[0],
+      {i: r[0] for i, r in enumerate(in_order, 1) if r[0] != "C-3"})
+again = [dict(sl, preset=m.label_name(x)) for sl, x in zip(synced(ams14), sp14)]
+check("filling again changes nothing", filled(sp14, again)[0], want14)
+check("too few slots: the rest is left over", filled(sp14, synced(ams14)[:12])[1:], (["C-3", "C-4"], []))
+two_same = [dict(sp14[9], short_code=c, location="Printer: H2C, AMS: A-%d" % n) for n, c in enumerate(("T1", "T2"), 1)]
+check("two of one filament: AMS order", filled(two_same, [synced(ams14)[9]] * 2)[0], {1: "T1", 2: "T2"})
 
 # --- history: rebuilt from events.log, and undo puts the grams back on today's weight
 logtext = ("2026-11-24 10:00:00 slice: 12.30 g on H2C\n"
@@ -733,6 +766,28 @@ check("old preset removed", (bundle_now(), mo.bundle_name("Bambu Lab PETG Basic 
 cap.host_state = lambda: {"slots": [{"color": "#112233"}, {"color": "#F4EE2A"}, {"color": "#112233"}]}
 cap.job_load_ams(fill_st)
 check("fill: says which colours to change", [x for x in notes[-1][3] if "old colours" in x][0].endswith(": slot 2 #112233."), True)
+# OrcaSlicer doesn't take a preset the first time: tried again, and reported when it still doesn't; a slot without a spool is named
+shown_ids = {}
+def begin(slot, preset_name="", stubborn=()):
+    selected.append((slot, preset_name))
+    if slot not in stubborn and [x[0] for x in selected].count(slot) >= (2 if slot == 2 else 1):
+        shown_ids[slot] = preset_name
+    return StubTx()
+real_begin, orca.host.preset.filament.begin_update = orca.host.preset.filament.begin_update, begin
+cap.host_state = lambda: {"slots": [{"id": shown_ids.get(i, "old"), "color": "#112233"} for i in (1, 2, 3, 4)]}
+four = dict(fill_st, slots=fill_st["slots"][:3] + [dict(fill_st["slots"][0], color="#26A69A")])
+selected.clear()
+cap.job_load_ams(four)
+check("fill: a slot OrcaSlicer skipped is done again", ([x[0] for x in selected], notes[-1][1]), ([1, 2, 3, 2], True))
+check("fill: names the slot without a spool", notes[-1][3][0],
+      "Slot 4 not filled: 3DFP has no spool in AMS: A-4. Set the spool's location in 3DFP, then press Fill slots from 3DFP again.")
+selected.clear()
+shown_ids.clear()
+orca.host.preset.filament.begin_update = lambda slot, preset_name="": begin(slot, preset_name, (3,))
+cap.job_load_ams(four)
+check("fill: a slot OrcaSlicer won't change is reported", (notes[-1][1], [x for x in notes[-1][3] if "kept the filament" in x][0][:7]),
+      (False, "Slot 3:"))
+orca.host.preset.filament.begin_update = real_begin
 cap.host_state = host_state
 # reading OrcaSlicer's presets: hidden ones can be a parent but not a choice, and slots show the name without the bundle
 def fake_preset(name, visible, ok=True):
