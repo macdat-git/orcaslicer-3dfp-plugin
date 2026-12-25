@@ -3,6 +3,24 @@
 The 3DFP API that this plugin uses is a paid, subscription-based add-on to a 3dfilamentprofiles.com account
 (also included in some Patreon tiers). Without an API key the plugin can't do anything.
 
+## 1.3.4 (2026-12-25)
+
+**Update 3DFP AMS Sync too, if you use it.** Updating the plugin doesn't update this companion service, and the empty slots below need
+its version of 2026-12-25 or newer. How: [Updating](https://github.com/macdat-git/3dfp-ams-sync#updating). Also new in the service since
+2026-12-23:
+- a Bambu Lab spool is recognized by the RFID tag on either side;
+- a spool whose AMS slot you set in 3DFP yourself stays there, also when the printer has no filament set for that slot. It used to go to
+  the *To Review* shelf.
+
+**Empty slots say so.** With 3DFP AMS Sync the plugin knows which AMS positions are empty. The Slots tab shows such a slot as *Empty* and follows spools going in and out by itself.
+
+**Fill slots from 3DFP takes spools that are gone off the list.** A slot whose AMS position is empty is set to a filament named
+*Empty*, and one with a spool that nobody has identified, with no filament set on the printer, to *Unknown spool*. Their slot numbers
+stay the same. Press *Fill slots from 3DFP* again once a spool is in. If a slice uses an Empty slot, the plugin warns you, and it
+deducts nothing for that slot.
+
+Without the service nothing changes: 3DFP can't tell an empty position from a spool it doesn't know, so the slot keeps what it had.
+
 ## 1.3.3 (2026-12-24)
 
 **Fill slots from 3DFP puts each spool in its own slot.** It used to count along: first spool in slot 1, next one in slot 2, and

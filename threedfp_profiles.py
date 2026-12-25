@@ -4,9 +4,9 @@
 #
 # [tool.orcaslicer.plugin]
 # name = "3D Filament Profiles"
-# description = "Connects OrcaSlicer to 3dfilamentprofiles.com: search the filament catalog or your own spools, pull a ready-made OrcaSlicer filament preset (your calibrated values for your spools), apply it to a filament slot and save it as a user preset, or fill every slot from the spools your 3DFP locations place in your printer's AMS. Labels each slot with its AMS position as 3DFP names it (AMS: A-2) and links it to the spool loaded there, support filament included; an old hand link to a spool that has left the printer gives way to the one in the AMS. Checks each slice for spools that are short of filament or don't match the slot, deducts what a print used from your 3DFP spools, and keeps a history with undo. With the companion service 3DFP AMS Sync, a spool that runs out during a print is followed: the rest is deducted from its replacement. Also: low stock filter, totals per material, mark a spool empty, help on hover for the Slots buttons, and the panel opens when OrcaSlicer starts. Needs a 3DFP API key: API access is a paid, subscription-based add-on to a 3dfilamentprofiles.com account (also included in some Patreon tiers)."
+# description = "Connects OrcaSlicer to 3dfilamentprofiles.com: search the filament catalog or your own spools, pull a ready-made OrcaSlicer filament preset (your calibrated values for your spools), apply it to a filament slot and save it as a user preset, or fill every slot from the spools your 3DFP locations place in your printer's AMS. Labels each slot with its AMS position as 3DFP names it (AMS: A-2) and links it to the spool loaded there, support filament included; an old hand link to a spool that has left the printer gives way to the one in the AMS. Checks each slice for spools that are short of filament or don't match the slot, deducts what a print used from your 3DFP spools, and keeps a history with undo. With the companion service 3DFP AMS Sync, empty AMS positions show as Empty, and a spool that runs out during a print is followed: the rest is deducted from its replacement. Also: low stock filter, totals per material, mark a spool empty, help on hover for the Slots buttons, and the panel opens when OrcaSlicer starts. Needs a 3DFP API key: API access is a paid, subscription-based add-on to a 3dfilamentprofiles.com account (also included in some Patreon tiers)."
 # author = "Andy Mackey"
-# version = "1.3.3"
+# version = "1.3.4"
 # ///
 """OrcaSlicer 2.5 plugin for the 3D Filament Profiles API (https://3dfilamentprofiles.com/docs/api).
 
@@ -42,7 +42,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-PLUGIN_VERSION = "1.3.3"
+PLUGIN_VERSION = "1.3.4"
 SITE = "https://3dfilamentprofiles.com"
 API_BASE = SITE + "/api/v1"
 USER_AGENT = "OrcaSlicer-3DFP-Plugin/" + PLUGIN_VERSION
@@ -409,6 +409,21 @@ def _brand_word(item):
     """'Bambu' for Bambu Lab, 'SUNLU' for SUNLU: how OrcaSlicer's own preset names start."""
     brand = str(item.get("brand") or item.get("brand_name") or "").split()
     return brand[0] if brand else ""
+
+
+# What a slot is called when its AMS position has no spool, or one that nobody has identified.
+NO_SPOOL = {"empty": "Empty", "unknown": "Unknown spool"}
+
+
+def no_spool(slot):
+    """The slot has the plugin's Empty or Unknown spool preset."""
+    return str((slot or {}).get("preset") or "") in NO_SPOOL.values()
+
+
+def no_spool_preset(state):
+    """Stands in for a fetched 3DFP profile, for the preset of a slot without a known spool."""
+    name = NO_SPOOL[state]
+    return {"kind": "none", "ident": name, "item": {}, "inherits": "", "ftype": "PLA", "preset": {"name": name}, "more": []}
 
 
 def label_name(item, fallback=""):
@@ -810,7 +825,10 @@ def link_slots(slots, grams, spools, printer_name, code="", manual=None):
     for k in used:
         if k in links:
             continue
-        sl =slots[int(k) - 1] if int(k) <= len(slots) else {}
+        sl = slots[int(k) - 1] if int(k) <= len(slots) else {}
+        if no_spool(sl):  # its colour is still the last spool's: don't take another spool of that colour for it
+            unmatched.append({"slot": k, "why": "the slot is set to “%s”" % sl["preset"]})
+            continue
         if not here:
             unmatched.append({"slot": k, "why": "3DFP has no spools in a printer named like “%s”" % (printer_name or code)})
             continue
@@ -864,14 +882,66 @@ def location_name(location):
     return m.group("where") if m else ""
 
 
-def slot_positions(slots, spools, printer_name, code="", manual=None, auto=True):
+LIVE_MAX_AGE = 600  # seconds without a word from the printer after which 3DFP AMS Sync's view of it isn't used
+
+
+def live_ams(marker, printer_name, code="", now=None):
+    """What 3DFP AMS Sync hears from this printer, from its ams_sync.json: {"printer": "H2C", "slots": {"AMS: A-1": {"state":
+    loaded / unknown / reading / empty, "code", "type", "color"}}}. None without the service, or when it's out of date."""
+    printers = marker.get("printers") if isinstance(marker, dict) else None
+    if not isinstance(printers, dict):
+        return None
+    hits = [p for p in printers if _word_in(p, printer_name) or (code and p.lower() == code.lower())]
+    p = printers[hits[0]] if len(hits) == 1 else None
+    if not isinstance(p, dict) or not isinstance(p.get("slots"), dict) \
+            or (time.time() if now is None else now) - (p.get("seen") or 0) > LIVE_MAX_AGE:
+        return None
+    return {"printer": hits[0], "slots": p["slots"]}
+
+
+def with_live(spools, live):
+    """The spool list with what the printer itself reports: no spool in a position that is empty, and a spool the service
+    has already recognised in a position the list has nothing for."""
+    if not live:
+        return spools or []
+    at, out, here = live["slots"], [], set()
+    for sp in spools or []:
+        pos, name = spool_position(sp.get("location")), location_name(sp.get("location"))
+        if pos and pos[0] == live["printer"]:
+            if (at.get(name) or {}).get("state") == "empty":
+                sp = dict(sp, location="")
+            else:
+                here.add(name)
+        out.append(sp)
+    new = {v["code"]: name for name, v in at.items() if v.get("state") == "loaded" and v.get("code") and name not in here}
+    return [dict(sp, location="Printer: %s, %s" % (live["printer"], new[sp.get("short_code")]))
+            if sp.get("short_code") in new else sp for sp in out]
+
+
+def live_gaps(here, live):
+    """The printer's positions without a spool in here: [(sort key, "AMS: C-4", what the service says of it)]."""
+    have = {location_name(sp.get("location")) for _label, _key, sp in here}
+    return sorted(((spool_position("Printer: x, " + n)[2], n, v) for n, v in live["slots"].items() if n not in have),
+                  key=lambda g: g[:2])
+
+
+def slots_without_spool(slots, here, live):
+    """-> {slot index: ("AMS: C-4", what the service says of it)} for the slots whose position has no known spool."""
+    gaps = live_gaps(here, live) if live else []
+    return {i: gaps[g][1:] for i, g in place_slots(slots, here, [g[0] for g in gaps], True)[1].items()}
+
+
+def slot_positions(slots, spools, printer_name, code="", manual=None, auto=True, live=None):
     """Where each OrcaSlicer filament slot's spool is in the printer, named as in 3DFP ('AMS: A-1').
     A slot linked by hand shows its spool's position; any other slot (with auto-link on) the spool auto-link would
     pick for it. -> {"1": {"name": "AMS: A-1", "code": "K2", "source": "auto", "alts": ["AMS: A-3"]}}. A slot linked by
-    hand to a spool that isn't in this printer gets that spool's 3DFP location and "away": True."""
+    hand to a spool that isn't in this printer gets that spool's 3DFP location and "away": True. live (live_ams): a slot
+    whose position has no spool gets "empty": "Empty"; one that is still Empty while its position has one: "refill"."""
+    spools = with_live(spools, live)
     printer, here = printer_spools(spools, printer_name, code)
-    if not printer or not slots:
+    if not slots or not (printer or live):
         return {}
+    gone = slots_without_spool(slots, here, live)
     names = {label: location_name(sp.get("location")) for label, _key, sp in here}
     grams = [1.0] * len(slots)
     if auto:
@@ -890,6 +960,14 @@ def slot_positions(slots, spools, printer_name, code="", manual=None, auto=True)
             continue
         out[k] = {"name": location_name(sp.get("location")), "code": ln["code"], "source": ln["source"],
                   "alts": [names.get(a, a) for a in ln.get("alts") or []]}
+    for i, (name, info) in gone.items():
+        k = str(i + 1)
+        if info.get("state") in NO_SPOOL and k not in (manual or {}):
+            out[k] = {"name": name, "code": "", "source": "live", "alts": [], "empty": NO_SPOOL[info["state"]]}
+    for i, j in (match_slots(slots, here) if live else {}).items():
+        if no_spool(slots[i]) and str(i + 1) not in out:
+            out[str(i + 1)] = {"name": names[here[j][0]], "code": here[j][2].get("short_code"), "source": "live", "alts": [],
+                               "refill": True}
     return out
 
 
@@ -900,6 +978,10 @@ def slice_checks(grams, slots, links, spools, printer_name, code="", margin=10):
     need = links_plan(grams, links)
     printer, here = printer_spools(spools, printer_name, code)
     out, low_done = [], set()
+    for i, g in enumerate(grams or [], 1):
+        if g and g > 0.005 and i <= len(slots) and no_spool(slots[i - 1]):
+            out.append({"slot": str(i), "kind": "empty", "text": "Slot %d is set to “%s”: load its spool and press Fill slots "
+                        "from 3DFP, or use another slot" % (i, slots[i - 1]["preset"])})
     for k in sorted(links, key=int):
         ln = links[k]
         c = ln["code"]
@@ -938,10 +1020,16 @@ def slice_checks(grams, slots, links, spools, printer_name, code="", margin=10):
 
 
 def match_slots(slots, here):
+    """place_slots, with the gaps 3DFP shows. -> {slot index: index in here}."""
+    return place_slots(slots, here, [spool_position("Printer: x, " + g)[2] for g in ams_gaps(here)])[0]
+
+
+def place_slots(slots, here, gaps, sure=False):
     """Which slot each spool belongs in. OrcaSlicer's slots needn't be in AMS order (filaments added later sit at the end) and
     3DFP may lack a spool for one, so counting along goes wrong. First the pairs of near colour, best filament type and name
     first; then the other spools, each in the free slot that keeps the AMS order best.
-    here: [(label, sort key, spool)] in AMS order. -> {slot index: index in here}."""
+    here: [(label, sort key, spool)] in AMS order; gaps: sort keys of the positions without a spool; sure: the printer
+    itself reports them. -> {slot index: index in here}, {slot index: index in gaps}."""
     brands = {(str(sp.get("brand") or "").split() or [""])[0].lower() for _label, _key, sp in here} - {""}
     pairs = []
     for j, (_label, _key, sp) in enumerate(here):
@@ -952,7 +1040,7 @@ def match_slots(slots, here):
                 fits = type_score(sl.get("type"), sp) if slot_is_support(sl) == spool_is_support(sp) else 0
                 other = brands & _words(sl.get("preset")) - {brand}   # the slot's preset is another brand's
                 pairs.append((-fits, d - 30 * min(3, name_score(sl, sp)) - (0, 60, 300)[own_preset(sl, sp)]
-                              + (60 if other else 0), j, i))
+                              + (90 if no_spool(sl) else 60 if other else 0), j, i))
     out, placed = {}, set()
     for _fits, _cost, j, i in sorted(pairs):
         if i not in out and j not in placed:
@@ -960,18 +1048,22 @@ def match_slots(slots, here):
             placed.add(j)
     free = len(slots) - len(out)
     rest = [(key, j) for j, (_label, key, _sp) in enumerate(here) if j not in placed]
-    gaps = [(spool_position("Printer: x, " + g)[2], None) for g in ams_gaps(here)]
-    if out and 0 < len(gaps) <= free - len(rest):  # a slot for each position 3DFP has no spool for: it keeps its place
-        rest = sorted(rest + gaps, key=lambda r: r[0])
+    room, gone = max(0, free - len(rest)), {}
+    rest = [(key, j, None) for key, j in rest]
+    if sure or (out and len(gaps) <= room):  # a slot for each position without a spool: it keeps its place
+        # too few slots: an HT unit or the external spool, which sort last, are the ones OrcaSlicer's list may leave out
+        rest = sorted(rest + [(key, None, g) for g, key in enumerate(gaps)][:room], key=lambda r: r[0])
     at = {i: here[j][1] for i, j in out.items()}
-    for key, j in rest:
+    for key, j, g in rest:
         spare = [i for i in range(len(slots)) if i not in at]
         if spare:
             i = min(spare, key=lambda i: (sum((i < i2) != (key < k2) for i2, k2 in at.items()), i))
             at[i] = key
             if j is not None:
                 out[i] = j
-    return out
+            else:
+                gone[i] = g
+    return out, gone
 
 
 def ams_gaps(here):
@@ -981,14 +1073,24 @@ def ams_gaps(here):
     return ["AMS: %s-%d" % (u, n) for u in units for n in range(1, 5) if "%s-%d" % (u, n) not in labels]
 
 
-def ams_load_plan(spools, printer_name, code, slots):
+def ams_load_plan(spools, printer_name, code, slots, live=None):
     """Fill slots from 3DFP: the spools 3DFP has in this printer, each onto the OrcaSlicer filament slot it belongs in.
-    -> (printer, [(slot, label, spool)] by slot, left_over [(label, spool)], gaps ["AMS: C-3"])."""
+    -> (printer, [(slot, label, spool)] by slot, left_over [(label, spool)], gaps ["AMS: C-3"], no_spool [(slot, "AMS: C-4",
+    "empty" or "unknown")]). The last only with live (live_ams), and not for an unknown spool whose filament type is set on
+    the printer: OrcaSlicer's own preset for that type is then the better one."""
+    spools = with_live(spools, live)
     printer, here = printer_spools(spools, printer_name, code)
-    placed = match_slots(slots, here)
+    if live:
+        gaps = live_gaps(here, live)
+        placed, _gone = place_slots(slots, here, [g[0] for g in gaps], True)
+        gone = [(i + 1, name, v["state"]) for i, (name, v) in sorted(slots_without_spool(slots, here, live).items())
+                if v.get("state") == "empty" or (v.get("state") == "unknown" and not v.get("type"))]
+        missing = [name for _key, name, v in gaps if v.get("state") != "empty"]
+    else:
+        placed, gone, missing = match_slots(slots, here), [], ams_gaps(here)
     plan = [(i + 1, here[j][0], here[j][2]) for i, j in sorted(placed.items())]
     left = [(label, sp) for j, (label, _key, sp) in enumerate(here) if j not in placed.values()]
-    return printer, plan, left, ams_gaps(here)
+    return printer or (live or {}).get("printer", ""), plan, left, missing, gone
 
 
 _LOG_DEDUCT = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) deduct \((button|print start)\): (.*)$")
@@ -1313,7 +1415,7 @@ function sw(rgb){const c=String(rgb||'').match(/#[0-9a-f]{6}/ig)||[];let bg='rep
  return '<span class="sw" style="background:'+bg+'"></span>'}
 function pos(i){return (S.slot_pos||{})[String(i)]}
 function slotName(i){const p=pos(i);return 'Slot '+i+(p?' ('+esc(p.name)+')':'')}
-function slotOptions(){const n=Math.max(1,S.slots.length);let h='';for(let i=1;i<=n;i++){const s=S.slots[i-1];h+='<option value="'+i+'">'+slotName(i)+(s?' \u2013 '+esc(s.preset).slice(0,28):'')+'</option>'}return h}
+function slotOptions(){const n=Math.max(1,S.slots.length);let h='';for(let i=1;i<=n;i++){const s=S.slots[i-1];h+='<option value="'+i+'">'+slotName(i)+(s?' \u2013 '+esc((pos(i)||{}).empty||s.preset).slice(0,28):'')+'</option>'}return h}
 function actions(kind,id,url){return '<div class="actions"><select class="slot-pick" data-pick="'+kind+':'+esc(id)+'">'+slotOptions()+'</select>'+
  '<button class="btn" data-act="use" data-kind="'+kind+'" data-id="'+esc(id)+'">Use in slot</button>'+
  '<button class="btn ghost" data-act="save" data-kind="'+kind+'" data-id="'+esc(id)+'" title="Only write the user preset file">Save preset</button>'+
@@ -1375,7 +1477,9 @@ function renderSlots(){const box=$('slotlist');if(!S.slots.length){box.innerHTML
   (c&&!SPOOLS.some(s=>s.short_code===c)?'<option value="'+esc(c)+'" selected>'+esc(c)+'</option>':'');
  box.innerHTML=S.slots.map((s,i)=>{const c=S.slot_spools[String(i+1)]||'',p=pos(i+1);
   const where=p?'<b'+(p.away?' style="color:var(--warn)" title="This spool isn\'t in this printer on 3DFP: clear the link or pick the loaded spool"':'')+'>'+esc(p.name)+'</b>'+(p.alts&&p.alts.length?' or '+esc(p.alts.join(' / ')):'')+(p.source==='auto'?' <span title="The spool auto-link picks for this slot: same material, closest colour, then brand and finish from the preset name">(auto)</span>':'')+' \u00b7 ':'';
-  return '<div class="slot">'+sw(s.color)+'<div class="meta" title="'+esc((p?p.name+' \u00b7 ':'')+'Slot '+(i+1)+': '+s.preset)+'">'+where+'Slot '+(i+1)+': '+esc(s.preset)+'</div><span></span><select data-slot="'+(i+1)+'">'+opts(c)+'</select></div>'}).join('');
+  const e=p&&p.empty,none=e||s.preset==='Empty'||s.preset==='Unknown spool';
+  const hint=e&&e!==s.preset?'OrcaSlicer\'s slot still has '+s.preset+'. Press Fill slots from 3DFP to replace it.':p&&p.refill?'There is a spool here now. Press Fill slots from 3DFP to set the slot.':'';
+  return '<div class="slot">'+sw(none?'':s.color)+'<div class="meta" title="'+esc((p?p.name+' \u00b7 ':'')+'Slot '+(i+1)+': '+(e||s.preset)+(hint?'. '+hint:''))+'">'+where+'Slot '+(i+1)+': '+(p&&p.refill?'spool loaded, press Fill slots from 3DFP':none?'<b>'+esc(e||s.preset)+'</b>':esc(s.preset))+'</div><span></span><select data-slot="'+(i+1)+'">'+opts(c)+'</select></div>'}).join('');
  box.querySelectorAll('select').forEach(el=>el.onchange=()=>post({type:'map',slot:+el.dataset.slot,code:el.value}));
  const ls=S.last_slice;if(ls&&ls.grams&&ls.grams.length){const L=ls.links||ls.preview||{};$('slice').innerHTML=ls.grams.map((g,i)=>{const l=L[String(i+1)];return slotName(i+1)+': <b>'+g.toFixed(2)+' g</b>'+(l?' \u2192 '+esc(l.code)+(l.source==='auto'?' <span>(auto'+(pos(i+1)?'':', '+esc(l.where))+(l.alts&&l.alts.length?', or '+esc(l.alts.join('/')):'')+')</span>':''):(g>0.005?' \u2192 <span>no spool</span>':''))}).join('<br>')+
   '<br><span>'+esc(ls.when||'')+(ls.deducted?' \u00b7 already deducted':'')+'</span>';$('deduct').disabled=!S.plan_ok||ls.deducted;
@@ -1423,6 +1527,7 @@ function onMsg(d){switch(d.type){
  case 'quota':Q=d;renderQuota();break;
  case 'history':HIST=d.items||[];$('hinfo').textContent=HIST.length?HIST.length+' entr'+(HIST.length==1?'y':'ies')+', newest first.':'Deductions, spools marked empty and undos.';renderHistory();break;
  case 'refresh':post({type:'state'});break;}}
+setInterval(()=>{if(S.ams_sync&&!document.hidden)post({type:'live'})},10000);
 (function boot(){if(window.orca&&orca.onMessage){orca.onMessage(onMsg);post({type:'hello'})}else setTimeout(boot,50)})();
 </script></body></html>"""
 
@@ -1537,6 +1642,10 @@ if orca is not None:
             _write_json("settings.json", s)
             if key == "api_key":
                 self.client = None
+
+        def live(self, st):
+            """What 3DFP AMS Sync hears from the selected printer now (live_ams), or None."""
+            return live_ams(_read_json("ams_sync.json", None), st.get("printer_name", ""), st.get("printer_code", ""))
 
         def ams_sync(self):
             """True when the 3DFP AMS Sync service runs on this PC: it writes ams_sync.json into this folder."""
@@ -1774,6 +1883,8 @@ if orca is not None:
                 self.set_setting("slot_spools", slot_spools)
             key = s.get("api_key") or ""
             self.last_state = st if st.get("slots") else self.last_state
+            live = self.live(st)
+            self.last_live = (live, st["printer_name"], st["printer_code"])
             ls = self.last_slice
             if not s.get("slice_checks", True):
                 ls.pop("checks", None)
@@ -1790,7 +1901,7 @@ if orca is not None:
                 "type": "state", "printer_name": st["printer_name"], "printer_code": st["printer_code"],
                 "nozzle": st["nozzle"], "slots": st["slots"], "slot_spools": slot_spools,
                 "slot_pos": slot_positions(st["slots"], self.spools, st["printer_name"], st["printer_code"], slot_spools,
-                                           s.get("auto_link", True)),
+                                           s.get("auto_link", True), live),
                 "settings": {k: s[k] for k in ("printer", "nozzle", "pressure_advance", "save_preset",
                                                "offer_deduct", "auto_deduct", "auto_link", "auto_open", "ams_add_spools",
                                                "slice_checks", "low_margin_g", "low_stock_g")},
@@ -1887,6 +1998,10 @@ if orca is not None:
             try:
                 if t in ("hello", "state"):
                     self.push_state()
+                elif t == "live":  # the panel asks every 10 s: a spool went in or out of the AMS
+                    was, name, code = getattr(self, "last_live", None) or (None, "", "")
+                    if self.live({"printer_name": name, "printer_code": code}) != was:
+                        self.push_state()
                 elif t == "set":
                     key = d.get("key")
                     if key in DEFAULTS and key not in ("slot_spools", "preset_spools"):
@@ -2538,12 +2653,13 @@ if orca is not None:
                 self.result(False, "No filament slots: open the Prepare tab first.")
                 return
             self.job_spools()  # current locations (1 request)
-            printer, plan, left, gaps = ams_load_plan(self.spools, st["printer_name"], st["printer_code"], st["slots"])
+            printer, plan, left, gaps, gone = ams_load_plan(self.spools, st["printer_name"], st["printer_code"], st["slots"],
+                                                            self.live(st))
             if not printer:
                 self.result(False, "3DFP has no spools in a printer named like “%s”" % (st["printer_name"] or st["printer_code"]),
                             ["Locations look like “Printer: H2C, AMS: A-1”. 3DFP AMS Sync keeps them current."])
                 return
-            if not plan:
+            if not plan and not gone:
                 self.result(False, "3DFP has no spools in %s's AMS" % printer)
                 return
             lines, more, links, failed = [], [], dict(s.get("slot_spools") or {}), 0
@@ -2553,10 +2669,14 @@ if orca is not None:
                     gots[slot] = self.fetch_profile("spool", sp.get("short_code"), st, s)
                 except ApiError as e:
                     errors[slot] = e.friendly()
+            gots.update({slot: no_spool_preset(state) for slot, _name, state in gone})
             names, problem = self.add_to_bundle(list(gots.values()), st, s, set(gots)) if gots else ([], "")
             names = dict(zip(gots, names))  # one reload of OrcaSlicer's presets for all slots
             done = {}
             for slot, got in gots.items():
+                if got["kind"] == "none" and not names[slot]:
+                    errors[slot] = problem or "no matching system preset for this printer"
+                    continue
                 try:
                     ok, shown, placed = self.put_in_slot(slot, got, names[slot], problem, st, s)
                     if ok:
@@ -2589,13 +2709,22 @@ if orca is not None:
                     failed += 1
                     lines.append("Slot %d: %s, %s not loaded: %s" % (slot, where, code, errors.get(slot, "")))
                 more += ["slot %d: %s" % (slot, x) for x in ln + (got["more"] if got else [])]
+            for slot, name, state in gone:
+                what = "%s is empty" % name if state == "empty" else "%s has a spool 3DFP doesn't know" % name
+                if slot in done:
+                    lines.append("Slot %d: %s, so the slot is now “%s”%s" % (slot, what, NO_SPOOL[state], "" if state == "empty" else
+                                 ". Set the spool's location in 3DFP, then press Fill slots from 3DFP again"))
+                    links.pop(str(slot), None)
+                else:
+                    failed += 1
+                    lines.append("Slot %d: %s, but the slot couldn't be changed: %s" % (slot, what, errors.get(slot, "")))
             self.set_setting("slot_spools", links)
             if left:
                 lines.append("OrcaSlicer has %d filament slots and %s has %d spools: add %d filament%s in OrcaSlicer's "
                              "list, then press Fill slots from 3DFP again for %s." % (
                                  len(st["slots"]), printer, len(plan) + len(left), len(left), "" if len(left) == 1 else "s",
                                  ", ".join(location_name(_sp.get("location")) or label for label, _sp in left)))
-            filled = {slot for slot, _label, _sp in plan}
+            filled = {slot for slot, _label, _sp in plan} | {slot for slot, _name, _state in gone}
             empty = [str(i) for i in range(1, len(st["slots"]) + 1) if i not in filled]
             if empty:  # first in the list: those slots still show whatever they had
                 many = len(empty) > 1
@@ -2616,8 +2745,8 @@ if orca is not None:
                              "Click the colour in OrcaSlicer's list to change it: %s." % ", ".join(off))
             more.append("%d requests: 1 for the spool list, 1 per spool's profile." % (1 + len(plan)))
             self.log("load AMS %s: %s" % (printer, "; ".join(lines)))
-            self.result(failed == 0, "Loaded %d spool%s from %s" % (len(plan) - failed, "" if len(plan) - failed == 1 else "s",
-                                                                     printer), lines, more)
+            n = sum(1 for slot, _label, _sp in plan if slot in done)
+            self.result(failed == 0, "Loaded %d spool%s from %s" % (n, "" if n == 1 else "s", printer), lines, more)
 
         def unchanged_slots(self, names, done):
             """The slots in done that OrcaSlicer doesn't show with the preset put in them (none when it can't be read)."""

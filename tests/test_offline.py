@@ -361,7 +361,7 @@ check("printer not in 3DFP: no positions", m.slot_positions(slots, spools, "Voro
 
 # --- Fill slots from 3DFP: each of this printer's spools onto the slot it belongs in
 new = [{"preset": "Generic PLA", "color": "#26A69A", "type": "PLA"}] * 4   # a new project: nothing matches, so AMS order
-pr, plan, left, gaps = m.ams_load_plan(spools, H2C, "H2C", new)
+pr, plan, left, gaps, gone = m.ams_load_plan(spools, H2C, "H2C", new)
 check("load printer", pr, "H2C")
 check("load order", [(i, label, s["short_code"]) for i, label, s in plan],
       [(1, "A-1", "Y1"), (2, "A-2", "K2"), (3, "A-3", "K3"), (4, "A-4", "G4")])
@@ -398,6 +398,64 @@ check("a changed spool goes to the slot that keeps the AMS order", filled(swappe
 again = [dict(sl, preset=m.label_name(x)) for sl, x in zip(synced(ams14), sp14)]
 check("filling again changes nothing", filled(sp14, again)[0], want14)
 check("too few slots: the rest is left over", filled(sp14, synced(ams14)[:12])[1:], (["C-3", "C-4"], []))
+
+# --- empty positions, as 3DFP AMS Sync hears them from the printer
+def marker(printer="H2C", seen=1000, **states):   # C_4="empty" -> AMS: C-4
+    base = {p: "loaded" for p, *_ in ams14} if printer == "H2C" else {}
+    base.update({k.replace("_", "-"): v for k, v in states.items()})
+    at = {("" if "External" in p else "AMS: ") + p: {"state": v, "code": p if v == "loaded" else None, "type": "", "color": ""}
+          for p, v in base.items()}
+    return {"service": "3DFP AMS Sync", "printers": {printer: {"seen": seen, "slots": at}}}
+def live(**kw):
+    return m.live_ams(marker(**kw), H2C, "H2C", 1100)
+check("live: this printer", live()["printer"], "H2C")
+check("live: another printer", m.live_ams(marker(), P2S, "P2S", 1100), None)
+check("live: out of date", m.live_ams(marker(seen=100), H2C, "H2C", 1100), None)
+check("live: no service, or an older one", [m.live_ams(x, H2C, "H2C", 1100) for x in (None, {"service": "3DFP AMS Sync"})], [None, None])
+def gone_of(sps, sls, lv):
+    got = m.ams_load_plan(sps, H2C, "H2C", sls, lv)
+    return {i: s["short_code"] for i, _l, s in got[1]}, got[3], got[4]
+no_c4 = [dict(x, location="Shelf: To Review") if x["short_code"] == "C-4" else x for x in sp14]
+ext = {"External Spool 1": "empty", "External Spool 2": "empty"}
+want13 = {i: c for i, c in want14.items() if c != "C-4"}
+check("an empty position", gone_of(no_c4, again, live(C_4="empty", **ext)), (want13, [], [(14, "AMS: C-4", "empty")]))
+check("empty in the printer, 3DFP still has the spool there", gone_of(sp14, again, live(C_4="empty", **ext)),
+      (want13, [], [(14, "AMS: C-4", "empty")]))
+check("without the service no slot is called empty", gone_of(no_c4, again, None), (want13, ["AMS: C-4"], []))
+now_empty = again[:13] + [dict(again[13], preset="Empty", type="PLA")]
+check("filling again: still empty", gone_of(no_c4, now_empty, live(C_4="empty", **ext)), (want13, [], [(14, "AMS: C-4", "empty")]))
+check("a spool in it again", gone_of(sp14, now_empty, live(**ext)), (want14, [], []))
+other_black = [dict(x, brand="eSun", material_type="Basic") if x["short_code"] == "C-2" else x for x in no_c4]
+check("a new black PLA in C-2 doesn't take the empty slot", gone_of(other_black, now_empty, live(C_4="empty"))[0], want13)
+check("a gap in the middle", gone_of(no_c3, synced(in_order), live(C_3="empty"))[2], [(11, "AMS: C-3", "empty")])
+check("a spool nobody identified", gone_of(no_c3, synced(ams14), live(C_3="unknown"))[1:], (["AMS: C-3"], [(13, "AMS: C-3", "unknown")]))
+typed = live(C_3="unknown"); typed["slots"]["AMS: C-3"]["type"] = "PLA"
+check("not identified, but its type is set: the slot stays", gone_of(no_c3, synced(ams14), typed)[1:], (["AMS: C-3"], []))
+check("being read: the slot stays", gone_of(no_c3, synced(ams14), live(C_3="reading"))[1:], (["AMS: C-3"], []))
+check("everything unloaded", [x[2] for x in gone_of([], again, live(**{p.replace("-", "_"): "empty" for p, *_ in ams14}))[2]], ["empty"] * 14)
+p2 = [{"preset": n, "color": c, "type": t, "support": False} for n, c, t in (
+    ("SUNLU PETG High Speed Matte Black", "#161616", "PETG"), ("Bambu Lab PLA Silk+ Gold", "#F4A925", "PLA"),
+    ("Bambu PETG Matte", "#000000", "PETG"), ("SUNLU PLA Matte Black", "#161616", "PLA"), ("SUNLU TPU 95A Black", "#000000", "TPU"))]
+p2s4 = [dict(short_code=c, brand=b, material=ma, material_type=ty, color=co, rgb=h, remaining_grams=9, location="Printer: P2S, " + w)
+        for c, b, ma, ty, co, h, w in (("k1", "SUNLU", "PETG", "High Speed Matte", "Black", "#161616", "AMS: A-1"),
+        ("k2", "Bambu Lab", "PLA", "Silk+", "Gold", "#F4A925", "AMS: A-2"), ("k4", "SUNLU", "PLA", "Matte", "Black", "#161616", "AMS: A-4"),
+        ("k5", "SUNLU", "TPU", "95A", "Black", "#000000", "External Spool"))]
+lp = m.live_ams(marker("P2S", A_1="loaded", A_2="loaded", A_3="empty", A_4="loaded", HT_A_1="empty", **{"External Spool": "loaded"}), P2S, "P2S", 1100)
+got = m.ams_load_plan(p2s4, P2S, "P2S", p2, lp)
+check("P2S 2026-12-25: A-3 empty, and an empty HT unit OrcaSlicer has no slot for", ([i for i, *_ in got[1]], got[4]), ([1, 2, 4, 5], [(3, "AMS: A-3", "empty")]))
+sp_ = m.slot_positions(p2, p2s4, P2S, "P2S", {}, True, lp)
+check("panel: the slot is Empty", {k: v.get("empty") for k, v in sp_.items()}, {"1": None, "2": None, "3": "Empty", "4": None, "5": None})
+check("panel: its position", sp_["3"]["name"], "AMS: A-3")
+back = m.slot_positions(p2[:2] + [dict(p2[2], preset="Empty", type="PLA")] + p2[3:], p2s4 + [dict(p2s4[0], short_code="k3", location="Printer: P2S, AMS: A-3")],
+                        P2S, "P2S", {}, True, dict(lp, slots=dict(lp["slots"], **{"AMS: A-3": {"state": "loaded", "code": "k3"}})))["3"]
+check("panel: a spool in it again", (back["name"], back["code"], back["refill"]), ("AMS: A-3", "k3", True))
+check("panel: recognised by the service before the list is reloaded", m.slot_positions(p2, p2s4[1:] + [dict(p2s4[0], location="Shelf: X", short_code="A-1")],
+      P2S, "P2S", {}, True, lp)["1"]["name"], "AMS: A-1")
+links_, un_ = m.link_slots(now_empty, [0.0] * 13 + [12.0], sp14, H2C, "H2C")
+check("grams of an Empty slot go to no spool", (links_, [u["slot"] for u in un_]), ({}, ["14"]))
+check("a slice that uses an Empty slot", [c["kind"] for c in m.slice_checks([0.0] * 13 + [12.0], now_empty, {}, sp14, H2C, "H2C")], ["empty"])
+none = m.no_spool_preset("empty")
+check("Empty has a preset", m.label_name(none["item"], none["preset"]["name"]), "Empty")
 two_same = [dict(sp14[9], short_code=c, location="Printer: H2C, AMS: A-%d" % n) for n, c in enumerate(("T1", "T2"), 1)]
 check("two of one filament: AMS order", filled(two_same, [synced(ams14)[9]] * 2)[0], {1: "T1", 2: "T2"})
 
@@ -774,6 +832,25 @@ def begin(slot, preset_name="", stubborn=()):
         shown_ids[slot] = preset_name
     return StubTx()
 real_begin, orca.host.preset.filament.begin_update = orca.host.preset.filament.begin_update, begin
+def fill_with_gone(problem=""):   # slot 4's position is empty
+    g = type(cap).job_load_ams.__globals__   # the module the panel runs in
+    real_plan, real_add = g["ams_load_plan"], cap.add_to_bundle
+    g["ams_load_plan"] = lambda *a: real_plan(*a[:4])[:3] + ([], [(4, "AMS: A-4", "empty")])
+    if problem:
+        cap.add_to_bundle = lambda gots, *a: ([None] * len(gots), problem)
+    try:
+        selected.clear()
+        cap.job_load_ams(dict(fill_st, slots=fill_st["slots"][:3] + [dict(fill_st["slots"][0], color="#26A69A")]))
+    finally:
+        g["ams_load_plan"], cap.add_to_bundle = real_plan, real_add
+    return next((n for s, n in selected if s == 4), None), [x for x in notes[-1][3] if x.startswith("Slot 4")]
+_host_state = cap.host_state
+cap.host_state = lambda: {"slots": []}
+check("fill: an empty position", fill_with_gone(), ("_local/%s/Empty" % m.bundle_id(fill_st["printer_name"]),
+      ["Slot 4: AMS: A-4 is empty, so the slot is now “Empty”"]))
+got = fill_with_gone("refused")
+check("fill: an Empty that can't be added leaves the slot", (got[0], "refused" in got[1][0]), (None, True))
+cap.host_state = _host_state
 cap.host_state = lambda: {"slots": [{"id": shown_ids.get(i, "old"), "color": "#112233"} for i in (1, 2, 3, 4)]}
 four = dict(fill_st, slots=fill_st["slots"][:3] + [dict(fill_st["slots"][0], color="#26A69A")])
 selected.clear()
