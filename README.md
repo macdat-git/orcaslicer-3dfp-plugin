@@ -96,11 +96,14 @@ with its filament type, colour and name; spools that match no slot take the free
 last). A slot whose spool isn't in 3DFP keeps what it has, and the result names it and the AMS position. If
 [3DFP AMS Sync](https://github.com/macdat-git/3dfp-ams-sync) runs on this PC, the plugin also knows which positions are empty: those
 slots are set to a filament named *Empty*, so no slot keeps a spool that's gone (*Unknown spool* if there is one that isn't identified
-and has no filament set on the printer). The Slots tab shows them as *Empty* right away, before you press the button. A slice that
+and has no filament set on the printer). A slot more than the printer has positions becomes *Empty* too. You can delete that one, and the slot of an
+empty AMS HT or external spool. The Slots tab shows them as *Empty* right away, before you press the button. A slice that
 uses an Empty slot gives a warning, and nothing is deducted for it. Each slot gets a preset
 with that spool's name and 3DFP settings, as with **Use in slot**. OrcaSlicer 2.5.4 doesn't let a plugin change a slot's colour, so the
-result lists the slots whose colour doesn't match their spool; change those in OrcaSlicer, because it uses the colours to pick
-the AMS slot when you print. With auto-link on, any link you set by hand on those slots is removed, because auto-link finds the
+result lists the slots whose colour doesn't match their spool. Correct those, because OrcaSlicer uses the colours to pick the AMS slot
+when you print: sync the filaments from the AMS in OrcaSlicer, switch that window from *Mapping* to **Overwriting**, and press **Fill slots
+from 3DFP** again. *Mapping* pairs slots with spools by colour, so a slot with an old colour can keep it while its new spool is added at the
+end of the list. With auto-link on, any link you set by hand on those slots is removed, because auto-link finds the
 spools from their locations; with it off, the slots are linked to the spools. If OrcaSlicer has fewer filament slots than the AMS
 has spools, the result says how many to add. Press it twice: the first press asks you to confirm. It costs one request for the
 spool list plus one per spool.

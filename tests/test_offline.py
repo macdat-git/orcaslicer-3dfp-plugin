@@ -432,6 +432,21 @@ check("a spool nobody identified", gone_of(no_c3, synced(ams14), live(C_3="unkno
 typed = live(C_3="unknown"); typed["slots"]["AMS: C-3"]["type"] = "PLA"
 check("not identified, but its type is set: the slot stays", gone_of(no_c3, synced(ams14), typed)[1:], (["AMS: C-3"], []))
 check("being read: the slot stays", gone_of(no_c3, synced(ams14), live(C_3="reading"))[1:], (["AMS: C-3"], []))
+# OrcaSlicer's AMS sync in Mapping mode: the blue spool was added as slot 6 and its old slot 3 stayed black
+p2s = [("A-1", "PETG", "#161616"), ("A-2", "PLA", "#F4A925"), ("A-3", "PETG", "#456DF1"), ("A-4", "PLA", "#161616")]
+p2s_sp = [{"short_code": "P%d" % n, "brand": "SUNLU", "material": t, "material_type": "Matte", "rgb": c, "location": "Printer: P2S, AMS: " + p}
+          for n, (p, t, c) in enumerate(p2s, 1)]
+p2s_sl = [{"preset": "x", "type": t, "color": c} for t, c in (("PETG", "#161616"), ("PLA", "#F4A925"), ("PETG", "#161616"), ("PLA", "#161616"),
+                                                              ("PETG", "#456DF1"))]
+p2s_lv = lambda **o: {"printer": "P2S", "slots": dict({"AMS: " + p: {"state": "loaded"} for p, _t, _c in p2s}, **o)}
+def p2s_plan(lv, sps=p2s_sp):
+    _p, plan, _left, gaps, gone = m.ams_load_plan(sps, "Bambu Lab P2S 0.4 nozzle", "P2S", p2s_sl, lv)
+    return {n: sp["short_code"] for n, _l, sp in plan}, gaps, gone
+at4 = {1: "P1", 2: "P2", 4: "P4", 5: "P3"}
+check("a slot too many is empty", p2s_plan(p2s_lv()), (at4, [], [(3, "", "empty")]))
+check("a slot too many, with a position nobody identified: left alone",
+      (3, "", "empty") in p2s_plan(p2s_lv(**{"External Spool": {"state": "unknown", "type": "TPU"}}))[2], False)
+check("a slot too many without the service: left alone", p2s_plan(None)[2], [])
 check("everything unloaded", [x[2] for x in gone_of([], again, live(**{p.replace("-", "_"): "empty" for p, *_ in ams14}))[2]], ["empty"] * 14)
 p2 = [{"preset": n, "color": c, "type": t, "support": False} for n, c, t in (
     ("SUNLU PETG High Speed Matte Black", "#161616", "PETG"), ("Bambu Lab PLA Silk+ Gold", "#F4A925", "PLA"),
@@ -824,6 +839,7 @@ check("old preset removed", (bundle_now(), mo.bundle_name("Bambu Lab PETG Basic 
 cap.host_state = lambda: {"slots": [{"color": "#112233"}, {"color": "#F4EE2A"}, {"color": "#112233"}]}
 cap.job_load_ams(fill_st)
 check("fill: says which colours to change", [x for x in notes[-1][3] if "old colours" in x][0].endswith(": slot 2 #112233."), True)
+check("fill: says to sync with Overwriting", any("choose Overwriting" in x for x in notes[-1][3]), True)
 # OrcaSlicer doesn't take a preset the first time: tried again, and reported when it still doesn't; a slot without a spool is named
 shown_ids = {}
 def begin(slot, preset_name="", stubborn=()):
@@ -832,10 +848,10 @@ def begin(slot, preset_name="", stubborn=()):
         shown_ids[slot] = preset_name
     return StubTx()
 real_begin, orca.host.preset.filament.begin_update = orca.host.preset.filament.begin_update, begin
-def fill_with_gone(problem=""):   # slot 4's position is empty
+def fill_with_gone(problem="", at="AMS: A-4"):   # slot 4's position is empty
     g = type(cap).job_load_ams.__globals__   # the module the panel runs in
     real_plan, real_add = g["ams_load_plan"], cap.add_to_bundle
-    g["ams_load_plan"] = lambda *a: real_plan(*a[:4])[:3] + ([], [(4, "AMS: A-4", "empty")])
+    g["ams_load_plan"] = lambda *a: real_plan(*a[:4])[:3] + ([], [(4, at, "empty")])
     if problem:
         cap.add_to_bundle = lambda gots, *a: ([None] * len(gots), problem)
     try:
@@ -848,6 +864,10 @@ _host_state = cap.host_state
 cap.host_state = lambda: {"slots": []}
 check("fill: an empty position", fill_with_gone(), ("_local/%s/Empty" % m.bundle_id(fill_st["printer_name"]),
       ["Slot 4: AMS: A-4 is empty, so the slot is now “Empty”"]))
+check("fill: an empty HT unit needs no slot", fill_with_gone(at="AMS: HT-A-1")[1],
+      ["Slot 4: AMS: HT-A-1 is empty, so the slot is now “Empty”. You can delete the slot in OrcaSlicer's list"])
+got = fill_with_gone(at="")[1][0]
+check("fill: a slot too many", ("has no AMS position left for it" in got, got.endswith("You can delete the slot in OrcaSlicer's list")), (True, True))
 got = fill_with_gone("refused")
 check("fill: an Empty that can't be added leaves the slot", (got[0], "refused" in got[1][0]), (None, True))
 cap.host_state = _host_state

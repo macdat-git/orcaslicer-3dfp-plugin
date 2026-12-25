@@ -3,6 +3,21 @@
 The 3DFP API that this plugin uses is a paid, subscription-based add-on to a 3dfilamentprofiles.com account
 (also included in some Patreon tiers). Without an API key the plugin can't do anything.
 
+## 1.3.5 (2026-12-25)
+
+**Update 3DFP AMS Sync too, if you use it and want it to set slot colours on the printer** (optional, new in its version of 2026-12-25).
+A spool without an RFID tag then gets its material and colour set on the printer when you put it in an AMS slot in 3DFP. That needs LAN
+Only Mode and Developer Mode on that printer, and Bambu Handy and cloud printing don't work for it then. Everything else in this release
+works with the version you have. How: [Updating](https://github.com/macdat-git/3dfp-ams-sync#updating).
+
+**Fill slots from 3DFP cleans up leftover slots.** OrcaSlicer's own AMS sync can add a new spool at the end of its list and leave the old slot
+behind. Fill skipped that slot and said 3DFP had no spool for it. With 3DFP AMS Sync running, it's now set to *Empty*, and the result
+says that you can delete it. It says the same for the slot of an empty AMS HT or external spool.
+
+**Clearer help with wrong slot colours.** When a slot's colour doesn't match its spool, the result now says how to correct it: sync the
+filaments from the AMS in OrcaSlicer and choose *Overwriting* in that window, not *Mapping*. *Mapping* pairs slots with spools by colour,
+so a slot can keep its old one.
+
 ## 1.3.4 (2026-12-25)
 
 **Update 3DFP AMS Sync too, if you use it.** Updating the plugin doesn't update this companion service, and the empty slots below need

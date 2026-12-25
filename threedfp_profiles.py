@@ -6,7 +6,7 @@
 # name = "3D Filament Profiles"
 # description = "Connects OrcaSlicer to 3dfilamentprofiles.com: search the filament catalog or your own spools, pull a ready-made OrcaSlicer filament preset (your calibrated values for your spools), apply it to a filament slot and save it as a user preset, or fill every slot from the spools your 3DFP locations place in your printer's AMS. Labels each slot with its AMS position as 3DFP names it (AMS: A-2) and links it to the spool loaded there, support filament included; an old hand link to a spool that has left the printer gives way to the one in the AMS. Checks each slice for spools that are short of filament or don't match the slot, deducts what a print used from your 3DFP spools, and keeps a history with undo. With the companion service 3DFP AMS Sync, empty AMS positions show as Empty, and a spool that runs out during a print is followed: the rest is deducted from its replacement. Also: low stock filter, totals per material, mark a spool empty, help on hover for the Slots buttons, and the panel opens when OrcaSlicer starts. Needs a 3DFP API key: API access is a paid, subscription-based add-on to a 3dfilamentprofiles.com account (also included in some Patreon tiers)."
 # author = "Andy Mackey"
-# version = "1.3.4"
+# version = "1.3.5"
 # ///
 """OrcaSlicer 2.5 plugin for the 3D Filament Profiles API (https://3dfilamentprofiles.com/docs/api).
 
@@ -42,7 +42,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-PLUGIN_VERSION = "1.3.4"
+PLUGIN_VERSION = "1.3.5"
 SITE = "https://3dfilamentprofiles.com"
 API_BASE = SITE + "/api/v1"
 USER_AGENT = "OrcaSlicer-3DFP-Plugin/" + PLUGIN_VERSION
@@ -1077,7 +1077,8 @@ def ams_load_plan(spools, printer_name, code, slots, live=None):
     """Fill slots from 3DFP: the spools 3DFP has in this printer, each onto the OrcaSlicer filament slot it belongs in.
     -> (printer, [(slot, label, spool)] by slot, left_over [(label, spool)], gaps ["AMS: C-3"], no_spool [(slot, "AMS: C-4",
     "empty" or "unknown")]). The last only with live (live_ams), and not for an unknown spool whose filament type is set on
-    the printer: OrcaSlicer's own preset for that type is then the better one."""
+    the printer: OrcaSlicer's own preset for that type is then the better one. (slot, "", "empty") is a slot more than the
+    printer has positions, such as the one OrcaSlicer's AMS sync leaves behind when it adds a spool at the end of its list."""
     spools = with_live(spools, live)
     printer, here = printer_spools(spools, printer_name, code)
     if live:
@@ -1086,6 +1087,8 @@ def ams_load_plan(spools, printer_name, code, slots, live=None):
         gone = [(i + 1, name, v["state"]) for i, (name, v) in sorted(slots_without_spool(slots, here, live).items())
                 if v.get("state") == "empty" or (v.get("state") == "unknown" and not v.get("type"))]
         missing = [name for _key, name, v in gaps if v.get("state") != "empty"]
+        if not missing and len(slots) > len(here) + len(gaps):
+            gone = sorted(gone + [(i + 1, "", "empty") for i in range(len(slots)) if i not in placed and i not in _gone])
     else:
         placed, gone, missing = match_slots(slots, here), [], ams_gaps(here)
     plan = [(i + 1, here[j][0], here[j][2]) for i, j in sorted(placed.items())]
@@ -2710,10 +2713,13 @@ if orca is not None:
                     lines.append("Slot %d: %s, %s not loaded: %s" % (slot, where, code, errors.get(slot, "")))
                 more += ["slot %d: %s" % (slot, x) for x in ln + (got["more"] if got else [])]
             for slot, name, state in gone:
-                what = "%s is empty" % name if state == "empty" else "%s has a spool 3DFP doesn't know" % name
+                what = ("%s has no AMS position left for it" % printer if not name else
+                        "%s is empty" % name if state == "empty" else "%s has a spool 3DFP doesn't know" % name)
+                spare = state == "empty" and not re.match(r"AMS: [A-Z]-\d", name)  # OrcaSlicer's sync has no slot for an empty HT unit
+                then = (". You can delete the slot in OrcaSlicer's list" if spare else "" if state == "empty" else
+                        ". Set the spool's location in 3DFP, then press Fill slots from 3DFP again")
                 if slot in done:
-                    lines.append("Slot %d: %s, so the slot is now “%s”%s" % (slot, what, NO_SPOOL[state], "" if state == "empty" else
-                                 ". Set the spool's location in 3DFP, then press Fill slots from 3DFP again"))
+                    lines.append("Slot %d: %s, so the slot is now “%s”%s" % (slot, what, NO_SPOOL[state], then))
                     links.pop(str(slot), None)
                 else:
                     failed += 1
@@ -2742,7 +2748,8 @@ if orca is not None:
                    and first_hex(now[slot - 1]["color"]) and colour_distance(now[slot - 1]["color"], sp.get("rgb")) > COLOUR_WARN]
             if off:
                 lines.append("OrcaSlicer kept these slots' old colours, and it uses colours to pick the AMS slot when you print. "
-                             "Click the colour in OrcaSlicer's list to change it: %s." % ", ".join(off))
+                             "Sync the filaments from the AMS in OrcaSlicer, choose Overwriting there (not Mapping), then press Fill slots "
+                             "from 3DFP again. Or click the colour in OrcaSlicer's list to change it: %s." % ", ".join(off))
             more.append("%d requests: 1 for the spool list, 1 per spool's profile." % (1 + len(plan)))
             self.log("load AMS %s: %s" % (printer, "; ".join(lines)))
             n = sum(1 for slot, _label, _sp in plan if slot in done)
