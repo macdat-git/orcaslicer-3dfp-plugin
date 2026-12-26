@@ -89,7 +89,8 @@ spool each used slot would be deducted from and warns, in a notification and und
   usually means the spool was swapped since (with auto-link on, the warning says which AMS spool is used instead);
 - a linked spool isn't in your 3DFP spools any more.
 
-It uses the spool list the plugin already has, and reloads it (one request) only when it's more than an hour old.
+It uses the spool list the plugin already has, and reloads it (one request) only when it's more than 12 hours old, and not when fewer than
+100 requests are left this month.
 
 **Fill slots from 3DFP** (Slots) sets the filament slots from the spools your 3DFP locations place in the selected printer (it doesn't read the AMS itself). Each spool goes to the slot
 with its filament type, colour and name; spools that match no slot take the free ones in AMS order (AMS HT and external spools
@@ -106,7 +107,8 @@ from 3DFP** again. *Mapping* pairs slots with spools by colour, so a slot with a
 end of the list. With auto-link on, any link you set by hand on those slots is removed, because auto-link finds the
 spools from their locations; with it off, the slots are linked to the spools. If OrcaSlicer has fewer filament slots than the AMS
 has spools, the result says how many to add. Press it twice: the first press asks you to confirm. It costs one request for the
-spool list plus one per spool.
+spool list, plus one for each spool whose profile it doesn't have yet. Profiles are kept for 14 days (`profiles.json`), per printer and
+nozzle size. If you change a spool's print settings in 3DFP, press **Use in slot** on that spool: that always fetches them again.
 
 **Reread Orca slots** reads OrcaSlicer's filament slots again and updates the positions and spools shown, without contacting 3DFP.
 
@@ -159,7 +161,7 @@ The panel shares the right-hand dock with other plugin panels (SlicePilot, Maker
 ## API quota
 
 Searches only run when you press Search or Enter, filament details are cached for the session, and the spool list is fetched only when you press
-Refresh, when a print starts, or when a slice check finds it more than an hour old. A deduction for all slots is one request; an undo is two
+Refresh, when a print starts, or when a slice check finds it more than 12 hours old. A deduction for all slots is one request; an undo is two
 (the current weights, then the update). The footer and Settings show the requests left this month (`API 982/1000`). The plugin keeps the
 last count it saw, with the time, so Settings shows it after a restart too. The quota is per account, so anything else using your key, such
 as 3DFP AMS Sync, uses it too. Below 100 requests left you get one warning a month.

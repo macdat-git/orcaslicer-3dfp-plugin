@@ -3,6 +3,17 @@
 The 3DFP API that this plugin uses is a paid, subscription-based add-on to a 3dfilamentprofiles.com account
 (also included in some Patreon tiers). Without an API key the plugin can't do anything.
 
+## 1.3.6 (2026-12-25)
+
+**Uses far fewer API requests.**
+- *Fill slots from 3DFP* keeps each spool's profile for 14 days instead of fetching all of them every time. Filling the same spools again
+  takes 1 request instead of 1 plus 1 per spool. The first Fill for a printer and nozzle size still fetches them all.
+- The check after slicing reloads the spool list when it's more than 12 hours old (was 1 hour), and not at all when fewer than 100
+  requests are left this month.
+- A print start still reads your spool list first, so the right spool is deducted.
+
+If you change a spool's print settings in 3DFP, press *Use in slot* on that spool: that always fetches them again.
+
 ## 1.3.5 (2026-12-25)
 
 **Update 3DFP AMS Sync too, if you use it and want it to set slot colours on the printer** (optional, new in its version of 2026-12-25).

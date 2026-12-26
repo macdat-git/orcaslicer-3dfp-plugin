@@ -600,7 +600,7 @@ class StubApi:
 api = StubApi()
 cap.client = api
 cap.post = lambda obj: None
-cap.result = lambda ok, title, lines=(), more=(): notes.append(("result", ok, title, list(lines)))
+cap.result = lambda ok, title, lines=(), more=(): notes.append(("result", ok, title, list(lines), list(more)))
 cap.spools = [dict(s) for s in spools]
 cap.last_slice = {"grams": [10.0, 2.5], "slots": slots[:2], "printer_name": H2C, "printer_code": "H2C", "deducted": False,
                   "when": "sliced 10:00"}
@@ -735,6 +735,7 @@ check("429 monthly quota", http_429(None).startswith("Monthly 3DFP API quota use
 # Fill slots from 3DFP: every slot gets a preset with its spool's own name, loaded into OrcaSlicer once
 class ProfileApi(StubApi):
     def spool_profile(self, code, printer="ANY", nozzle="0.4", pressure_advance=False):
+        asked.append(code)
         s = next(x for x in cap.spools if x["short_code"] == code)
         if code == bad.get("code"):
             raise mo.ApiError(500, "server", "3DFP is down")
@@ -751,7 +752,7 @@ class StubTx:
         return types.SimpleNamespace(keys=[])
 
 
-bad, selected, staged, reloads = {}, [], [], []
+bad, selected, staged, reloads, asked = {}, [], [], [], []
 bundles = types.SimpleNamespace(reload_local=lambda bid: reloads.append(bid))
 orca.host.preset = types.SimpleNamespace(bundles=bundles, filament=types.SimpleNamespace(
     begin_update=lambda slot, preset_name="": (selected.append((slot, preset_name)), StubTx())[1], update=lambda *a: None))
@@ -781,6 +782,29 @@ check("fill: built on the brand's preset, else 3DFP's base", sorted((mo.bare_pre
 check("fill: clears manual links it replaced", cap.settings()["slot_spools"], {"4": "OLD4"})
 check("fill: result has no invisible character", "\u200b" in " ".join(notes[-1][3]), False)
 check("fill: result names the filaments", notes[-1][3][1], "Slot 2: AMS: A-2, SUNLU PETG High Speed Matte Grey (K2)")
+# a spool's profile is fetched once; Use in slot, another nozzle, another filament or an old copy fetch it again
+check("fill: first time fetches every profile", asked, ["Y1", "K2", "K3"])
+def fetched(**st):
+    asked.clear()
+    cap.job_load_ams(dict(fill_st, **st))
+    return list(asked)
+check("fill: second time reuses them", (fetched(), "1 request: " in " ".join(notes[-1][4])), ([], True))
+check("fill: another nozzle fetches its own", (fetched(nozzle="0.6"), fetched(nozzle="0.6"), fetched()), (["Y1", "K2", "K3"], [], []))
+cap.spools[1]["filament_id"] = 77
+check("fill: a spool with another filament", (fetched(), fetched()), (["K2"], []))
+asked.clear()
+cap.fetch_profile("spool", "K3", fill_st, cap.settings())
+check("a single spool is always fetched", asked, ["K3"])
+old = mo._read_json("profiles.json", {})
+for k in old:
+    if k.startswith("Y1|"):
+        old[k]["at"] -= cap.PROFILES_MAX_AGE
+mo._write_json("profiles.json", old)
+check("fill: an old profile is fetched again", (fetched(), fetched()), (["Y1"], []))
+mo._write_json("profiles.json", [])
+check("fill: a damaged file is ignored", fetched(), ["Y1", "K2", "K3"])
+mo._write_json("profiles.json", {})
+cap.set_setting("slot_spools", {"4": "OLD4"})
 selected.clear()
 bad["code"] = "K2"
 cap.job_load_ams(dict(fill_st, slots=fill_st["slots"][:2]))
@@ -898,6 +922,20 @@ cap.spools = [dict(s) for s in spools]
 cap.spools_at = time.time()
 cap.set_setting("slot_spools", {})
 cap.last_slice = {"grams": [600.0], "slots": slots[:1], "printer_name": H2C, "printer_code": "H2C", "deducted": False}
+def reloads_list(hours, left, at=0):
+    n, real = [], cap.job_spools
+    keep = mo._read_json("quota.json", None)
+    cap.job_spools, cap.spools_at = (lambda: n.append(1)), time.time() - hours * 3600
+    cap.set_setting("api_key", "k")
+    mo._write_json("quota.json", {"limit": 1000, "remaining": left, "at": time.time() - at})
+    cap._slice_check_job(cap.last_slice)
+    cap.job_spools, cap.spools_at = real, time.time()
+    mo._write_json("quota.json", keep)
+    return len(n)
+key_before = cap.settings().get("api_key", "")
+check("slice check reloads an old list only, and not with few requests left", (reloads_list(11, 500), reloads_list(13, 500),
+      reloads_list(13, 99), reloads_list(13, 5, 40 * 86400)), (0, 1, 0, 1))
+cap.set_setting("api_key", key_before)
 notes.clear()
 cap._slice_check_job(cap.last_slice)
 check("slice check warns about the short spool", [c["kind"] for c in cap.last_slice["checks"]], ["low"])

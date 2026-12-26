@@ -6,7 +6,7 @@
 # name = "3D Filament Profiles"
 # description = "Connects OrcaSlicer to 3dfilamentprofiles.com: search the filament catalog or your own spools, pull a ready-made OrcaSlicer filament preset (your calibrated values for your spools), apply it to a filament slot and save it as a user preset, or fill every slot from the spools your 3DFP locations place in your printer's AMS. Labels each slot with its AMS position as 3DFP names it (AMS: A-2) and links it to the spool loaded there, support filament included; an old hand link to a spool that has left the printer gives way to the one in the AMS. Checks each slice for spools that are short of filament or don't match the slot, deducts what a print used from your 3DFP spools, and keeps a history with undo. With the companion service 3DFP AMS Sync, empty AMS positions show as Empty, and a spool that runs out during a print is followed: the rest is deducted from its replacement. Also: low stock filter, totals per material, mark a spool empty, help on hover for the Slots buttons, and the panel opens when OrcaSlicer starts. Needs a 3DFP API key: API access is a paid, subscription-based add-on to a 3dfilamentprofiles.com account (also included in some Patreon tiers)."
 # author = "Andy Mackey"
-# version = "1.3.5"
+# version = "1.3.6"
 # ///
 """OrcaSlicer 2.5 plugin for the 3D Filament Profiles API (https://3dfilamentprofiles.com/docs/api).
 
@@ -42,7 +42,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-PLUGIN_VERSION = "1.3.5"
+PLUGIN_VERSION = "1.3.6"
 SITE = "https://3dfilamentprofiles.com"
 API_BASE = SITE + "/api/v1"
 USER_AGENT = "OrcaSlicer-3DFP-Plugin/" + PLUGIN_VERSION
@@ -2110,12 +2110,36 @@ if orca is not None:
         def job_profile(self, action, kind, ident, slot, st):
             self.result(*self.use_profile(action, kind, ident, slot, st, self.settings()))
 
-        def fetch_profile(self, kind, ident, st, s):
-            """3DFP's preset for a filament or spool (1 request). -> {kind, ident, item, preset, inherits, ftype, more}."""
+        PROFILES_MAX_AGE = 14 * 86400  # Fill slots reuses a spool's profile for this long instead of fetching it again
+
+        def _saved_profiles(self):
+            """profiles.json: the spools' profiles as 3DFP sent them, without the ones that are too old."""
+            saved, now = _read_json("profiles.json", {}), time.time()
+            return {k: v for k, v in (saved.items() if isinstance(saved, dict) else ())
+                    if isinstance(v, dict) and isinstance(v.get("profile"), dict)
+                    and 0 <= now - (v.get("at") or 0) < self.PROFILES_MAX_AGE}
+
+        def fetch_profile(self, kind, ident, st, s, reuse=False):
+            """3DFP's preset for a filament or spool. -> {kind, ident, item, preset, inherits, ftype, more, reused}.
+            1 request, or none when reuse is set and the spool's profile was fetched in the last PROFILES_MAX_AGE."""
             args = dict(printer=st["printer_code"], nozzle=st["nozzle"], pressure_advance=bool(s.get("pressure_advance")))
+            reused = False
             if kind == "spool":
-                prof = self.api().spool_profile(ident, **args)
                 item = next((sp for sp in self.spools if sp.get("short_code") == ident), None) or {}
+                key = "|".join(str(x) for x in (ident, item.get("filament_id"), args["printer"], args["nozzle"],
+                                                args["pressure_advance"]))
+                saved = self._saved_profiles()
+                reused = reuse and key in saved
+                if reused:
+                    prof = saved[key]["profile"]
+                else:
+                    prof = self.api().spool_profile(ident, **args)
+                    if ((prof or {}).get("preset") or {}).get("name"):
+                        saved[key] = {"at": int(time.time()), "profile": prof}
+                        try:
+                            _write_json("profiles.json", saved)
+                        except OSError as e:
+                            self.log("profiles.json not written: %s" % e)
             else:
                 prof = self.api().filament_profile(int(ident), **args)
                 item = self.filaments.get(str(ident)) or {}
@@ -2131,7 +2155,7 @@ if orca is not None:
             for o in prof.get("omitted") or []:
                 more.append("left out %s = %s: %s %s" % (o.get("source"), o.get("value"), o.get("reason"), o.get("detail") or ""))
             more += ["note: " + w for w in prof.get("warnings") or []]
-            return {"kind": kind, "ident": ident, "item": item, "preset": preset, "more": more,
+            return {"kind": kind, "ident": ident, "item": item, "preset": preset, "more": more, "reused": reused,
                     "inherits": prof.get("inherits") or preset.get("inherits") or "",
                     "ftype": (as_list(preset.get("filament_type")) or [""])[0]}
 
@@ -2393,13 +2417,16 @@ if orca is not None:
                 except OSError as e:
                     self.log("print_jobs.json not written: %s" % e)
 
-        SPOOLS_MAX_AGE = 3600  # a slice check reloads the spool list when it's older than this (1 request)
+        SPOOLS_MAX_AGE = 12 * 3600  # a slice check reloads the spool list when it's older than this (1 request)
 
         def _slice_check_job(self, ls):
             """After a slice: warn (notification + Slots tab) about short spools, mismatches and stale links."""
             try:
                 s = self.settings()
-                if s.get("api_key") and time.time() - self.spools_at > self.SPOOLS_MAX_AGE:
+                q = _read_json("quota.json", None) or {}  # few requests left this month: keep them for prints
+                low = (q.get("remaining") if q.get("remaining") is not None else 100) < 100 and \
+                    time.gmtime(q.get("at") or 0)[:2] == time.gmtime()[:2]
+                if s.get("api_key") and not low and time.time() - self.spools_at > self.SPOOLS_MAX_AGE:
                     try:
                         self.job_spools()
                         self.save_quota()
@@ -2669,7 +2696,7 @@ if orca is not None:
             gots, errors = {}, {}
             for slot, label, sp in plan:
                 try:
-                    gots[slot] = self.fetch_profile("spool", sp.get("short_code"), st, s)
+                    gots[slot] = self.fetch_profile("spool", sp.get("short_code"), st, s, reuse=True)
                 except ApiError as e:
                     errors[slot] = e.friendly()
             gots.update({slot: no_spool_preset(state) for slot, _name, state in gone})
@@ -2750,7 +2777,12 @@ if orca is not None:
                 lines.append("OrcaSlicer kept these slots' old colours, and it uses colours to pick the AMS slot when you print. "
                              "Sync the filaments from the AMS in OrcaSlicer, choose Overwriting there (not Mapping), then press Fill slots "
                              "from 3DFP again. Or click the colour in OrcaSlicer's list to change it: %s." % ", ".join(off))
-            more.append("%d requests: 1 for the spool list, 1 per spool's profile." % (1 + len(plan)))
+            reused = sum(1 for got in gots.values() if got.get("reused"))
+            asked = 1 + len(plan) - reused
+            more.append("%d request%s: 1 for the spool list, %d for spool profiles (%d reused)." % (
+                asked, "" if asked == 1 else "s", asked - 1, reused))
+            if reused:
+                more.append("Changed a spool's print settings in 3DFP? Use in slot on that spool fetches them again.")
             self.log("load AMS %s: %s" % (printer, "; ".join(lines)))
             n = sum(1 for slot, _label, _sp in plan if slot in done)
             self.result(failed == 0, "Loaded %d spool%s from %s" % (n, "" if n == 1 else "s", printer), lines, more)
